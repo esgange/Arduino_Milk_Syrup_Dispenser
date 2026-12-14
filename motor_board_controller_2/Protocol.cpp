@@ -140,8 +140,8 @@ static uint16_t motor(const char* text) {
   else if (*lower == 's') { ++digits; group = 2; }
   uint16_t n;
   if (!number(digits, false, n)) return 0;
-  if (group == 1) return n >= 1 && n <= 8 ? 10 + n : 0;
-  if (group == 2) return n >= 1 && n <= 14 ? 20 + n : 0;
+  if (group == 1) return n >= 1 && n <= kMilkCount ? kMilkIdBase + n : 0;
+  if (group == 2) return n >= 1 && n <= kSauceCount ? kSauceIdBase + n : 0;
   for (uint8_t i = 0; i < 22; ++i) if (kMotorPins[i] == n) return idFromChannel(i + 1);
   return 0;
 }

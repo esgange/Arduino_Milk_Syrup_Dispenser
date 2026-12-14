@@ -36,7 +36,8 @@ struct Fake : Hardware {
     assert(active == 0);
     armedScale = scale; armedTarget = target; return armOk;
   }
-  bool readScale(uint8_t, ScaleSample& s) override {
+  bool readScale(uint8_t scale, ScaleSample& s) override {
+    assert(scale == armedScale);
     ++reads; now += readDelay;
     if (faultDuringRead) input.motorFault = true;
     s = sample; sample.hit = false; return readOk;
@@ -64,16 +65,29 @@ static Command rinse() { Command c = cmd(Rinse); c.durationX10 = 10; return c; }
 static void startDispense(Rig& r) {
   assert(r.c.execute(dispense()) == None);
   r.advance(3250);
-  assert(r.hw.active == 1 && r.hw.high);
+  assert(r.hw.active == 16 && r.hw.high);
 }
 static void testMapping() {
   const uint8_t expected[] = {2,3,4,5,6,7,8,9,10,11,12,25,27,29,31,33,35,37,39,41,43,45};
   assert(memcmp(expected, kMotorPins, sizeof(expected)) == 0);
-  for (uint8_t ch = 1; ch <= 22; ++ch) assert(channelFromId(idFromChannel(ch)) == ch);
-  for (uint16_t id : {0, 10, 19, 20, 35, 47, 65535}) assert(channelFromId(id) == 0);
+  const uint16_t ids[] = {21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,11,12,13,14,15,16,17};
+  for (uint16_t id : {0, 10, 18, 19, 20, 36, 47, 65535}) assert(channelFromId(id) == 0);
+  assert(idFromChannel(0) == 0 && idFromChannel(23) == 0 && kRinserPin == 49);
   for (uint8_t ch = 1; ch <= 22; ++ch) {
-    Rig r; assert(r.c.execute(trigger(idFromChannel(ch))) == None);
+    const uint16_t id = ids[ch - 1];
+    assert(channelFromId(id) == ch && idFromChannel(ch) == id);
+    const bool sauce = ch <= 15;
+    const std::string name = sauce ? "Sauce" + std::to_string(ch) : "Milk" + std::to_string(ch - 15);
+    Command c;
+    assert(parseCli(("trigger " + name + " 1").c_str(), c) && c.motorId == id);
+    assert(parseCli(("trigger " + std::to_string(expected[ch - 1]) + " 1").c_str(), c));
+    assert(c.motorId == id);
+    Rig r; assert(r.c.execute(c) == None);
     r.advance(150); assert(r.hw.active == ch);
+    Rig dose; assert(dose.c.execute(dispense(id)) == None);
+    assert(dose.hw.armedScale == (sauce ? 2 : 1));
+    assert(kScaleAddresses[dose.hw.armedScale - 1] == (sauce ? 0x2B : 0x2A));
+    dose.advance(3250); assert(dose.hw.active == ch);
   }
 }
 static void testCommissioningAndValidation() {
@@ -92,7 +106,7 @@ static void testCommissioningAndValidation() {
   deployed.tick();
   deployedHardware.now += kRelaySettleMs;
   deployed.tick();
-  assert(deployedHardware.active == 1);
+  assert(deployedHardware.active == 16);
   assert(deployed.execute(cmd(Abort)) == None && !deployedHardware.active);
   // The optional locked configuration remains tested independently.
   Rig locked(false);
@@ -100,7 +114,7 @@ static void testCommissioningAndValidation() {
   assert(!locked.hw.active && !locked.hw.starts && !locked.hw.relays && !locked.hw.armedTarget);
   assert(locked.c.execute(cmd(Status)) == None);
   Rig r;
-  assert(r.c.execute(trigger(35)) == BadArgs);
+  assert(r.c.execute(trigger(18)) == BadArgs);
   assert(r.c.execute(trigger(11, 0)) == BadArgs);
   assert(r.c.execute(trigger(11, 6001)) == BadArgs);
   auto c = trigger(); c.flags = 2; assert(r.c.execute(c) == BadArgs);
@@ -126,16 +140,16 @@ static void testInterlockAndTiming() {
     assert(r.c.execute(cmd(Abort)) == None);
     r.advance(10000); assert(!r.hw.active && r.c.fault() == Aborted);
   }
-  Rig r; assert(r.c.execute(trigger(34, 10, true)) == None);
+  Rig r; assert(r.c.execute(trigger(35, 10, true)) == None);
   r.advance(99); assert(!r.hw.relays && !r.hw.active);
   r.advance(1); assert(r.hw.relays == 1 && !r.hw.active && r.hw.high);
   r.advance(49); assert(!r.hw.active);
-  r.advance(1); assert(r.hw.active == 22);
-  r.advance(999); assert(r.hw.active == 22);
+  r.advance(1); assert(r.hw.active == 15);
+  r.advance(999); assert(r.hw.active == 15);
   r.advance(1); assert(!r.hw.active && !r.c.busy() && r.hw.high);
   assert(r.c.execute(trigger(11, 1, false)) == None);
   r.advance(100); assert(!r.hw.high && !r.hw.active);
-  r.advance(50); assert(r.hw.active == 1);
+  r.advance(50); assert(r.hw.active == 16);
   r.advance(100); assert(!r.hw.active);
 }
 static void testFaultsEveryPhase() {
@@ -161,7 +175,7 @@ static void testFaultsEveryPhase() {
 static void testScaleAndTare() {
   Rig failedArm; failedArm.hw.armOk = false;
   assert(failedArm.c.execute(dispense()) == ScaleFault); assert(!failedArm.hw.starts);
-  Rig sauce; assert(sauce.c.execute(dispense(34)) == None);
+  Rig sauce; assert(sauce.c.execute(dispense(35)) == None);
   assert(sauce.hw.armedScale == 2 && sauce.hw.armedTarget == 1000);
   sauce.advance(2999); assert(!sauce.hw.starts && !sauce.hw.reads);
   sauce.hw.sample = {123, true}; sauce.advance(1000); assert(!sauce.hw.starts);
@@ -187,7 +201,7 @@ static void testDispenseAndNoRestart() {
   r.hw.sample.weightX10 = 500; r.advance(50);
   assert(!r.hw.active && r.c.phase() == Phase::DeadTime && r.hw.high);
   r.advance(100); assert(!r.hw.active && !r.hw.high);
-  r.advance(50); assert(r.hw.active == 1);
+  r.advance(50); assert(r.hw.active == 16);
   r.hw.sample.weightX10 = 1000; r.advance(50);
   assert(!r.hw.active && r.c.phase() == Phase::Finishing);
   r.advance(500); assert(!r.c.busy() && r.c.fault() == None);
@@ -244,12 +258,13 @@ static size_t transact(Rig& r, const std::vector<uint8_t>& b, uint8_t* out, size
 static void testModbus() {
   const uint8_t known[] = {1,3,0,0,0,10}; assert(crc16(known, sizeof(known)) == 0xCDC5);
   uint8_t out[27]; Rig r;
-  auto f = frame({12, 42, 34, 10, 1});
+  auto f = frame({12, 42, 35, 10, 1});
   assert(transact(r, f, out) == 27 && out[2] == 22 && out[4] == 0 && out[10] == 42);
+  assert(out[16] == 2 && out[20] == 15);  // Sauce15, scale 2, channel 15.
   assert(out[24] == 1);  // Commissioned status in test fixture.
-  r.advance(150); assert(r.hw.active == 22);
+  r.advance(150); assert(r.hw.active == 15);
   assert(transact(r, frame({12, 0, 11, 10, 0}), out) == 27 && out[6] == Busy);
-  assert(r.hw.active == 22);
+  assert(r.hw.active == 15);
   assert(transact(r, frame({3, 0}), out) == 27 && !r.hw.active && r.c.fault() == Aborted);
   assert(transact(r, frame({1, 0}), out) == 27 && out[6] == Aborted);
   Rig locked(false); assert(transact(locked, f, out) == 27 && out[6] == HardwareLocked);
@@ -269,10 +284,10 @@ static void testModbus() {
   for (uint8_t address : {0,2,255}) {
     auto other = f; other[0] = address; fixCrc(other); assert(transact(x, other, out) == 0);
   }
-  assert(transact(x, frame({12,0,35,10,0}), out) == 27 && out[6] == BadArgs && !x.c.busy());
+  assert(transact(x, frame({12,0,18,10,0}), out) == 27 && out[6] == BadArgs && !x.c.busy());
   assert(transact(x, frame({99,0}), out) == 27 && out[6] == InvalidCommand);
   assert(transact(x, frame({1,0}, 0x109, 2), out) == 9);
-  assert(out[3] == 2 && out[4] == 0 && out[6] == 1);
+  assert(out[3] == 2 && out[4] == 1 && out[6] == 1);
 }
 static void testReceiveAndCli() {
   RtuReceiver rx;
@@ -281,11 +296,11 @@ static void testReceiveAndCli() {
   rx.reset(); for (uint8_t byte : frame({1,0})) rx.feed(byte, UINT32_MAX - 100);
   assert(rx.length() == 17 && rx.ready(2000));
   Command c;
-  for (const char* s : {"trigger Milk1 1", "trigger m8 1.5 speed", "trigger Sauce14 2 s",
+  for (const char* s : {"trigger Milk1 1", "trigger m7 1.5 speed", "trigger Sauce15 2 s",
                         "trigger s1 1", "trigger 45 1", "dispense Milk2 10.5 50 20 30",
                         "STATUS", "clear", "abort", "rinse 1.0"}) assert(parseCli(s, c));
-  assert(parseCli("trigger 25 1", c) && c.motorId == 24);
-  for (const char* s : {"trigger Sauce15 1", "trigger 47 1", "trigger m1 -1", "trigger m1 nan",
+  assert(parseCli("trigger 25 1", c) && c.motorId == 32);
+  for (const char* s : {"trigger Sauce16 1", "trigger Milk8 1", "trigger 47 1", "trigger m1 -1", "trigger m1 nan",
                         "trigger m1 1junk", "trigger m1 1.01", "trigger m1 1 xyz", "status extra",
                         "rinse 99999999999999999999999", "rinse +1", "rinse 1e2", "rinse 1.",
                         "dispense m1 10 50 50 1.5", "trigger m1 1 s extra", ""}) assert(!parseCli(s, c));
@@ -347,6 +362,7 @@ static void testUsbRepliesAndAbort() {
   const std::string accepted = drainUsb(usb);
   assert(accepted.find("kind=reply cmd=trigger ack=accepted") == 0);
   assert(accepted.find("status=1 phase=2") != std::string::npos);
+  assert(accepted.find("channel=16 scale=1") != std::string::npos);
   assert(accepted.find("commissioned=1\r\n") != std::string::npos);
   r.advance(100);  // Relay has changed; output will be due at 150 ms.
   feedUsb(usb, "status\n");
@@ -374,7 +390,7 @@ static void testUsbBusyAndCompletion() {
   Rig r; UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
   feedUsb(usb, "trigger Sauce1 0.1 speed\n");
   feedUsb(usb, "rinse 2\n");  // Old start acknowledgement remains queued.
-  assert(r.c.channel() == 9);
+  assert(r.c.channel() == 1);
   r.advance(250); assert(!r.c.busy() && r.hw.starts == 1);
   drainUsb(usb); usb.service();
   const auto busy = drainUsb(usb);
@@ -385,15 +401,17 @@ static void testUsbBusyAndCompletion() {
   const auto done = drainUsb(usb);
   assert(done.find("cmd=status ack=state") != std::string::npos);
   assert(done.find("status=0 phase=0") != std::string::npos);
-  assert(done.find("channel=9 scale=2") != std::string::npos);
+  assert(done.find("channel=1 scale=2") != std::string::npos);
   assert(done.find("elapsed_x10=2") != std::string::npos);
-  feedUsb(usb, "rinse 0.3\n"); drainUsb(usb);
+  feedUsb(usb, "rinse 0.3\n");
+  assert(drainUsb(usb).find("channel=23 scale=0") != std::string::npos);
   r.advance(449); assert(r.hw.active == 23);
   r.advance(1); assert(!r.hw.active);
 }
 static void testUsbHelpFaultsAndInvalid() {
   Rig r; UsbConsole usb(r.c); usb.begin();
   const auto boot = drainUsb(usb);
+  assert(boot.find("1..15 Sauce1..15, 16..22 Milk1..7, 23 Rinser") != std::string::npos);
   assert(boot.find("kind=boot cmd=none ack=state usb=2") != std::string::npos);
   assert(boot.find("commissioned=1\r\n") == boot.size() - strlen("commissioned=1\r\n"));
   assert(!r.hw.starts && !r.hw.relays && !r.hw.armedTarget && !r.c.busy());
@@ -405,6 +423,10 @@ static void testUsbHelpFaultsAndInvalid() {
     assert(text.find("commissioned=1\r\n") == text.size() - strlen("commissioned=1\r\n"));
     if (text.find("cmd=help") != std::string::npos)
       assert(text.substr(0, text.find("kind=")) == boot.substr(0, boot.find("kind=")));
+    else {
+      assert(text.find("Sauce1..15: D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D25 D27 D29 D31\r\n") == 0);
+      assert(text.find("Milk1..7: D33 D35 D37 D39 D41 D43 D45\r\nRinser: D49") != std::string::npos);
+    }
   }
   assert(!r.hw.starts && !r.c.busy());
   feedUsb(usb, "trigger Milk1 10");
@@ -415,7 +437,7 @@ static void testUsbHelpFaultsAndInvalid() {
   assert(drainUsb(usb).find("error=6 error_name=BadArgs") != std::string::npos);
   feedUsb(usb, "trigger Milk1 1\r"); drainUsb(usb);
   feedUsb(usb, "\n"); assert(!usb.hasOutput());
-  r.advance(150); assert(r.hw.active == 1);
+  r.advance(150); assert(r.hw.active == 16);
   r.hw.input.leak = true; r.c.tick();
   feedUsb(usb, "status\n");
   const auto fault = drainUsb(usb);

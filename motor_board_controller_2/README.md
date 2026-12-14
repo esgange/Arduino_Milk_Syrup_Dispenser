@@ -1,6 +1,6 @@
 # Motor Board Controller 2
 
-Arduino Mega 2560 firmware for the restored Dispenser Motor Controller: **22 motor outputs (Milk1–8 + Sauce1–14), plus one rinser**. Only one of these 23 outputs can be commanded on at a time. This is a new sketch; the original firmware remains unchanged.
+Arduino Mega 2560 firmware for the restored Dispenser Motor Controller: **22 motor outputs (Sauce1–15 + Milk1–7), plus one rinser**. Only one of these 23 outputs can be commanded on at a time. This is a new sketch; the original firmware remains unchanged.
 
 For the current USB workflow, start with [USB control, manual Arduino IDE upload, and testing](USB_TESTING.md). The optional [Python console](../tools/dispenser_usb.py) keeps one serial session open and distinguishes acceptance, completion, and faults. The latest USB changes are compiled/tested locally, not uploaded; the last confirmed board upload remains the earlier motor-disabled build.
 
@@ -18,9 +18,9 @@ The authoritative table is [hardware-map.csv](hardware-map.csv), derived from th
 
 | Function | Mega connection |
 | --- | --- |
-| Milk1–8; Modbus IDs 11–18 | D2, D3, D4, D5, D6, D7, D8, D9 |
-| Sauce1–14; Modbus IDs 21–34 | D10, D11, D12, D25, D27, D29, D31, D33, D35, D37, D39, D41, D43, D45 |
-| Rinser | D49 |
+| Channels 1–15, Sauce1–15, Modbus IDs 21–35 | D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D25, D27, D29, D31 |
+| Channels 16–22, Milk1–7, Modbus IDs 11–17 | D33, D35, D37, D39, D41, D43, D45 |
+| Channel 23, rinser | D49 |
 | Relay/supply selection | D23; optocoupler/transistor drive |
 | Shared motor fault | D51, asserted LOW; input pull-up enabled |
 | Leak 1 input / excitation | A5 / A6; leak inferred HIGH from legacy design |
@@ -63,12 +63,12 @@ status
 clear
 abort
 trigger Milk1 1.0
-trigger Sauce14 1.0 speed
+trigger Sauce15 1.0 speed
 rinse 1.0
 dispense Milk1 120.0 50.0 50.0 45
 ```
 
-Names are case-insensitive; `m1` / `s1` aliases work. Numeric motor selectors in the **local CLI are Mega pin numbers**, preserving legacy behavior: `trigger 25 1` means Sauce4. On the reference master's `d.*` interface, numeric selectors are **Modbus motor IDs** instead. Use names to avoid ambiguity.
+Names are case-insensitive; `m1` / `s1` aliases work. Numeric motor selectors in the **local CLI are Mega pin numbers**, preserving legacy behavior: `trigger 25 1` means Sauce12. On the reference master's `d.*` interface, numeric selectors are **Modbus motor IDs** instead. Use names to avoid ambiguity.
 
 Numeric input is strict: at most one decimal place for weights, percentages, durations; integer dispense timeout. Negative, exponent, NaN, trailing-junk, overlong, and control-character commands are rejected. Send one command and wait for its response; this is not a pipelined console. USB responses retain numeric `rc`, `error`, `status`, `phase`, `channel`, `scale`, `weight_x10`, `elapsed_x10`, and `commissioned`, and add `usb=2`, `kind=boot|reply`, `cmd`, `ack`, `error_name`, and `phase_name`. Help/list end with a labelled reply. An unsent reply cannot be overwritten by the next command; a received abort executes before waiting for that reply to drain.
 
@@ -100,12 +100,12 @@ Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 | 0x0106 | Last selected scale: 0=none/rinse, 1=Milk, 2=Sauce |
 | 0x0107 | Phase: 0=idle, 1=taring, 2=dead time, 3=relay settling, 4=running, 5=finishing, 6=fault |
 | 0x0108 | Last selected physical channel: 1–22=motor, 23=rinser, 0=none |
-| 0x0109 | Firmware version: 0x0200 |
+| 0x0109 | Firmware version: 0x0201 |
 | 0x010A | Actuation-enable flag (USB field `commissioned`): 0=locked, 1=enabled; not electrical certification |
 
 Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, **9=HardwareLocked, 10=NotReady**. An accepted ABORT returns command success with fault status 6; an existing physical fault retains first-fault precedence.
 
-The reference master remains unchanged and works with valid Milk1–8/Sauce1–14 commands. Its Sauce15/ID35 command is now rejected. It may display errors 9/10 without a friendly label. Its sequence is always zero: sequence values are echoed, **not deduplicated**, to preserve compatibility. Never blindly resend a timed-out start request; query status/weight and reconcile first. This protocol does not provide exactly-once dosing.
+Firmware `0x0201` accepts Sauce1–15 and Milk1–7. The Mega rejects Milk8 (ID 18) with BadArgs. The reference master still accepts that name and may display errors 9/10 without a friendly label. Its sequence is always zero: sequence values are echoed, **not deduplicated**, to preserve compatibility. Never blindly resend a timed-out start request; query status/weight and reconcile first. This protocol does not provide exactly-once dosing.
 
 ### Existing scale protocol
 
@@ -147,6 +147,6 @@ Build output is ignored under `build/mega/`. `make compile` does not upload. On 
 5. Calibrate both scales. Verify tare/filter timing, correct address/group, volume/weight accuracy, early cutoff, response to sensor faults, and time limits. Account explicitly for frozen-scale risk.
 6. The source enable flag is already true at the user's request. First verify the uploaded firmware's `commissioned=1`/register 0x010A=1 and test GPIO behavior with external motor power disconnected. Only after the hardware checks, perform supervised current-limited, one-load-at-a-time motor tests. Enabling firmware is not a certification or permission to skip hardware fixes.
 
-For a USB-only logic test, send `status`, then `trigger Milk1 0.1` from the local USB console, or `d.trigger Milk1 0.1` through the repository's reference Modbus master. This requests LOW rail and a 100 ms D2 enable pulse after relay timing; it does not require a scale. With motor power disconnected, observe D2 with a logic probe/scope rather than expecting motor movement. `abort` / `d.abort` cancels operation and latches the abort fault; use `clear` / `d.clear` afterward only when inputs are healthy. These are operator test instructions, not commands automatically issued during upload.
+For a USB-only logic test, send `status`, then `trigger Milk1 0.1` from the local USB console, or `d.trigger Milk1 0.1` through the repository's reference Modbus master. This requests LOW rail and a 100 ms D33 enable pulse after relay timing; it does not require a scale. With motor power disconnected, observe D33 with a logic probe/scope rather than expecting motor movement. `abort` / `d.abort` cancels operation and latches the abort fault; use `clear` / `d.clear` afterward only when inputs are healthy. These are operator test instructions, not commands automatically issued during upload.
 
 See [AUDIT.md](AUDIT.md) for original defects, evidence, and scope.

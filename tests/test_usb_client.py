@@ -17,7 +17,7 @@ def reply(cmd="status", **values):
 
 
 def active(cmd="status", **values):
-    data = dict(status=1, phase=2, channel=1, scale=1)
+    data = dict(status=1, phase=2, channel=16, scale=1)
     if cmd != "status":
         data["ack"] = "accepted"
     data.update(values)
@@ -136,7 +136,7 @@ class UsbClientTests(unittest.TestCase):
         client, port, _, messages = self.rig([
             (b"trigger Milk1 0.5\n", active("trigger")),
             (b"status\n", active(phase=4, elapsed_x10=3)),
-            (b"status\n", reply(channel=1, scale=1, elapsed_x10=6))
+            (b"status\n", reply(channel=16, scale=1, elapsed_x10=6))
         ])
         result = client.run(parse_request("trigger Milk1 0.5"))
         self.assertEqual(result["status"], 0)
@@ -154,9 +154,9 @@ class UsbClientTests(unittest.TestCase):
 
     def test_dispense_tare_and_final_recorded_weight(self):
         client, _, _, messages = self.rig([
-            (b"dispense Sauce1 120 50 50 45\n", active("dispense", channel=9, scale=2, phase=1)),
-            (b"status\n", active(channel=9, scale=2, phase=5, weight_x10=1201, elapsed_x10=50)),
-            (b"status\n", reply(channel=9, scale=2, weight_x10=1202, elapsed_x10=55))
+            (b"dispense Sauce1 120 50 50 45\n", active("dispense", channel=1, scale=2, phase=1)),
+            (b"status\n", active(channel=1, scale=2, phase=5, weight_x10=1201, elapsed_x10=50)),
+            (b"status\n", reply(channel=1, scale=2, weight_x10=1202, elapsed_x10=55))
         ])
         client.run(parse_request("dispense Sauce1 120 50 50 45"))
         self.assertIn("taring", messages[0])
@@ -204,7 +204,7 @@ class UsbClientTests(unittest.TestCase):
         for state, error in ((2, 2), (3, 3), (4, 4), (5, 5), (6, 8)):
             client, port, _, messages = self.rig([
                 (b"trigger Milk1 1\n", active("trigger")),
-                (b"status\n", reply(error=error, status=state, phase=6, channel=1, scale=1))
+                (b"status\n", reply(error=error, status=state, phase=6, channel=16, scale=1))
             ])
             self.assertEqual(client.run(parse_request("trigger Milk1 1"))["error"], error)
             self.assertTrue(messages[-1].startswith("STOPPED"))
@@ -223,7 +223,7 @@ class UsbClientTests(unittest.TestCase):
         client, port, _, messages = self.rig([
             (b"trigger Milk1 5\n", active("trigger")),
             (b"status\n", active(phase=4, elapsed_x10=3)),
-            (b"abort\n", reply("abort", status=6, phase=6, channel=1, scale=1))
+            (b"abort\n", reply("abort", status=6, phase=6, channel=16, scale=1))
         ], cancelled=lambda: cancelled[0])
         def on_read():
             if len(port.writes) == 2 and len(port.buffer) < 80:
@@ -239,7 +239,7 @@ class UsbClientTests(unittest.TestCase):
             cancelled = [False]
             client, port, _, _ = self.rig([
                 (b"trigger Milk1 5\n", start_reply),
-                (b"abort\n", reply("abort", status=6, phase=6, channel=1, scale=1))
+                (b"abort\n", reply("abort", status=6, phase=6, channel=16, scale=1))
             ], cancelled=lambda: cancelled[0])
             port.on_read = lambda: cancelled.__setitem__(0, True)
             self.assertEqual(client.run(parse_request("trigger Milk1 5"))["status"], 6)
@@ -304,16 +304,19 @@ class UsbClientTests(unittest.TestCase):
 
     def test_numeric_validation_and_selection(self):
         for text, wire, channel in (
-            ("trigger m8 0.1", "trigger Milk8 0.1", 8),
-            ("trigger Sauce14 600 high", "trigger Sauce14 600 speed", 22),
-            ("trigger 25 1 low", "trigger Sauce4 1", 12),
-            ("trigger 11 1", "trigger Sauce2 1", 10),
+            ("trigger m7 0.1", "trigger Milk7 0.1", 22),
+            ("trigger Sauce15 600 high", "trigger Sauce15 600 speed", 15),
+            ("trigger 25 1 low", "trigger Sauce12 1", 12),
+            ("trigger 11 1", "trigger Sauce10 1", 10),
+            ("trigger 31 1", "trigger Sauce15 1", 15),
+            ("trigger 33 1", "trigger Milk1 1", 16),
+            ("trigger 45 1", "trigger Milk7 1", 22),
             ("rinse 2.5", "rinse 2.5", 23),
-            ("DISPENSE s1 120 50 50 45", "dispense Sauce1 120 50 50 45", 9)
+            ("DISPENSE s1 120 50 50 45", "dispense Sauce1 120 50 50 45", 1)
         ):
             request = parse_request(text)
             self.assertEqual((request.wire, request.channel), (wire, channel))
-        for text in ("trigger Sauce15 1", "trigger 47 1", "trigger Milk1 0", "rinse 600.1",
+        for text in ("trigger Sauce16 1", "trigger Milk8 1", "trigger 47 1", "trigger Milk1 0", "rinse 600.1",
                      "trigger m1 nan", "trigger m1 1e2", "trigger m1 -1", "trigger m1 1.01",
                      "dispense m1 120 101 50 45", "dispense m1 120 50 50 1.5",
                      "dispense m1 1000 50 50 45", "status\ntrigger Milk1 1", "status extra",

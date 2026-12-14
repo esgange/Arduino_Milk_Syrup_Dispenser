@@ -7,7 +7,8 @@ Keep its companion files in the same folder. At startup it prints the command gu
 and boot status over USB at 115200 baud. See the [USB guide](motor_board_controller_2/USB_TESTING.md)
 and the [standalone Arduino IDE export](standalone/README.md).
 
-It uses **Milk1–8 + Sauce1–14**, plus the separate rinser. Sauce15/D47 is not connected on this board.
+Channels **1–15** drive Sauce1–15, **16–22** drive Milk1–7, and **23** drives the rinser.
+See the [Mega pin and Modbus ID table](motor_board_controller_2/hardware-map.csv). D47 stays unused.
 Read the [audit and remaining hardware limitations](motor_board_controller_2/AUDIT.md) before use.
 The source now **enables motor commands at the user's request**, while retaining fault shutdowns, timeouts, and the one-motor interlock. Hardware qualification remains pending. The last confirmed upload is the earlier locked build; its [upload record](motor_board_controller_2/UPLOAD-20261105.md) remains available.
 Run `make test` for host regression tests and `make compile` for the Mega build; see the [build instructions](motor_board_controller_2/README.md#build-and-tests) for tool setup.

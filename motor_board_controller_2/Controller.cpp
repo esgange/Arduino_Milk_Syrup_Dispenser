@@ -81,7 +81,7 @@ Error Controller::execute(const Command& c) {
   hw_.outputsOff();
   operation_ = c.opcode;
   channel_ = c.opcode == Rinse ? 23 : channelFromId(c.motorId);
-  scale_ = c.opcode == Rinse ? 0 : (channel_ <= 8 ? 1 : 2);
+  scale_ = c.opcode == Rinse ? 0 : (channel_ <= kSauceCount ? 2 : 1);
   weight_ = 0;
   zeros_ = 0;
   started_ = true;

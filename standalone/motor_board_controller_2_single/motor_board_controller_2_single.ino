@@ -1,5 +1,5 @@
 // Motor Board Controller 2 - complete standalone Mega 2560 sketch.
-// Generated from the tested modular firmware on 2026-11-05.
+// Generated from the tested modular firmware on 2026-12-14.
 // Open this file in Arduino IDE, or paste its entire contents into a new sketch.
 // No companion .h/.cpp files are needed. Arduino AVR Boards 1.8.6 required.
 // Motor commands are ENABLED. Fault shutdowns, timeouts, and the one-output
@@ -27,6 +27,10 @@ constexpr bool kHighRailRelayLevel = true;
 constexpr uint8_t kMotorPins[22] = {
     2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
     25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45};
+constexpr uint8_t kSauceCount = 15;
+constexpr uint8_t kMilkCount = 7;
+static_assert(kSauceCount + kMilkCount == sizeof(kMotorPins) / sizeof(kMotorPins[0]),
+              "Each motor channel must have one ingredient");
 constexpr uint8_t kRinserPin = 49;
 constexpr uint8_t kRelayPin = 23;
 constexpr uint8_t kFaultPin = 51;
@@ -49,17 +53,22 @@ constexpr uint8_t kTareZeroSamples = 3;
 constexpr uint32_t kFinishSettleMs = 500;
 constexpr uint32_t kMaxRunMs = 600000;
 constexpr uint16_t kMaxTargetX10 = 9990;
-constexpr uint16_t kVersion = 0x0200;
+constexpr uint16_t kVersion = 0x0201;
 
-// Wire protocol IDs are stable; physical channels are 1..22, rinser is 23.
+// Channels 1..15 are Sauce, 16..22 are Milk. Only Rinse selects channel 23.
+constexpr uint8_t kSauceIdBase = 20;  // Sauce1 = 21
+constexpr uint8_t kMilkIdBase = 10;   // Milk1 = 11
 inline uint8_t channelFromId(uint16_t id) {
-  if (id >= 11 && id <= 18) return static_cast<uint8_t>(id - 10);
-  if (id >= 21 && id <= 34) return static_cast<uint8_t>(id - 12);
+  if (id > kSauceIdBase && id <= kSauceIdBase + kSauceCount)
+    return id - kSauceIdBase;
+  if (id > kMilkIdBase && id <= kMilkIdBase + kMilkCount)
+    return kSauceCount + (id - kMilkIdBase);
   return 0;
 }
 inline uint16_t idFromChannel(uint8_t ch) {
-  if (ch >= 1 && ch <= 8) return ch + 10;
-  if (ch >= 9 && ch <= 22) return ch + 12;
+  if (ch >= 1 && ch <= kSauceCount) return kSauceIdBase + ch;
+  if (ch > kSauceCount && ch <= kSauceCount + kMilkCount)
+    return kMilkIdBase + (ch - kSauceCount);
   return 0;
 }
 }  // namespace mbc2
@@ -175,7 +184,7 @@ class LineReceiver {
   size_t size_ = 0;
   bool invalid_ = false;
 };
-// Motor names Milk1..8/m1..8, Sauce1..14/s1..14; local numeric selectors
+// Motor names Sauce1..15/s1..15, Milk1..7/m1..7; local numeric selectors
 // remain Mega pin numbers, matching the legacy local CLI (not Modbus IDs).
 bool parseCli(const char* line, Command& command);
 }  // namespace mbc2
@@ -291,7 +300,7 @@ Error Controller::execute(const Command& c) {
   hw_.outputsOff();
   operation_ = c.opcode;
   channel_ = c.opcode == Rinse ? 23 : channelFromId(c.motorId);
-  scale_ = c.opcode == Rinse ? 0 : (channel_ <= 8 ? 1 : 2);
+  scale_ = c.opcode == Rinse ? 0 : (channel_ <= kSauceCount ? 2 : 1);
   weight_ = 0;
   zeros_ = 0;
   started_ = true;
@@ -578,8 +587,8 @@ static uint16_t motor(const char* text) {
   else if (*lower == 's') { ++digits; group = 2; }
   uint16_t n;
   if (!number(digits, false, n)) return 0;
-  if (group == 1) return n >= 1 && n <= 8 ? 10 + n : 0;
-  if (group == 2) return n >= 1 && n <= 14 ? 20 + n : 0;
+  if (group == 1) return n >= 1 && n <= kMilkCount ? kMilkIdBase + n : 0;
+  if (group == 2) return n >= 1 && n <= kSauceCount ? kSauceIdBase + n : 0;
   for (uint8_t i = 0; i < 22; ++i) if (kMotorPins[i] == n) return idFromChannel(i + 1);
   return 0;
 }
@@ -637,7 +646,7 @@ namespace mbc2 {
 static const char kHelpText[] =
     "Motor Board Controller 2 - USB debug (115200 baud)\r\n"
     "help | list | status | clear | abort\r\n"
-    "Motors: Milk1..8, Sauce1..14 (or Mega pin); list shows pins.\r\n"
+    "Channels 1..15 Sauce1..15, 16..22 Milk1..7, 23 Rinser. Numbers are Mega pins.\r\n"
     "trigger <motor> <seconds> [speed] (LOW; speed=HIGH)\r\n"
     "rinse <seconds> (HIGH; 0.1..600 s)\r\n"
     "dispense <motor> <grams> <slowPct> <softPct> <timeout_s>\r\n"
@@ -729,9 +738,9 @@ void UsbConsole::service() {
     if (help) {
       prefix = kHelpText;
     } else if (list) {
-      prefix = "Milk1..8: D2 D3 D4 D5 D6 D7 D8 D9\r\n"
-               "Sauce1..14: D10 D11 D12 D25 D27 D29 D31 D33 D35 D37 D39 D41 D43 D45\r\n"
-               "Rinser: D49. D47/Sauce15: not connected. Numbers are Mega pins.\r\n";
+      prefix = "Sauce1..15: D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D25 D27 D29 D31\r\n"
+               "Milk1..7: D33 D35 D37 D39 D41 D43 D45\r\n"
+               "Rinser: D49. D47 is unused. Numbers are Mega pins.\r\n";
     }
     const Error error = static_cast<Error>(pendingResult_[1]);
     const bool start = parsed && (command.opcode == Trigger || command.opcode == Rinse ||

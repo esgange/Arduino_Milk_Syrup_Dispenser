@@ -5,7 +5,8 @@ Arduino IDE, or copy the entire file into a new sketch. This is a complete raw
 `.ino`; it does not need companion headers or C++ files. Keep it separate from
 the modular sketch so definitions are not compiled twice.
 
-This 2026-11-05 export embeds the existing `BoardConfig`, `Controller`, `Protocol`,
+This 2026-12-14 export assigns channels 1–15 to Sauce1–15, channels 16–22 to
+Milk1–7, and channel 23 to the rinser. It embeds the `BoardConfig`, `Controller`, `Protocol`,
 `UsbConsole`, and Mega sketch sources. Motor commands are enabled with
 `kHardwareCommissioned = true`. Physical fault shutdowns, timeouts, abort, relay
 delays, the one-actuator restriction, and Modbus compatibility remain active.
@@ -13,8 +14,8 @@ No actuator starts automatically at boot.
 
 Disconnect external motor power before uploading. Select Arduino Mega or Mega
 2560 / ATmega2560, using Arduino AVR Boards 1.8.6. The standalone sketch compiled
-successfully: 15,680 bytes flash, 2,817 bytes static RAM. This startup-help update
-was not uploaded by the assistant.
+with 15,684 bytes of flash and 2,821 bytes of static RAM. This build has not
+been uploaded to the Mega.
 
 After a successful manual upload, open Serial Monitor at 115200 baud / New Line,
 startup prints the same command guide as `help`, followed by boot status. Wait

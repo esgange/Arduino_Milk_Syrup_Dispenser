@@ -11,6 +11,10 @@ constexpr bool kHighRailRelayLevel = true;
 constexpr uint8_t kMotorPins[22] = {
     2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
     25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45};
+constexpr uint8_t kSauceCount = 15;
+constexpr uint8_t kMilkCount = 7;
+static_assert(kSauceCount + kMilkCount == sizeof(kMotorPins) / sizeof(kMotorPins[0]),
+              "Each motor channel must have one ingredient");
 constexpr uint8_t kRinserPin = 49;
 constexpr uint8_t kRelayPin = 23;
 constexpr uint8_t kFaultPin = 51;
@@ -33,17 +37,22 @@ constexpr uint8_t kTareZeroSamples = 3;
 constexpr uint32_t kFinishSettleMs = 500;
 constexpr uint32_t kMaxRunMs = 600000;
 constexpr uint16_t kMaxTargetX10 = 9990;
-constexpr uint16_t kVersion = 0x0200;
+constexpr uint16_t kVersion = 0x0201;
 
-// Wire protocol IDs are stable; physical channels are 1..22, rinser is 23.
+// Channels 1..15 are Sauce, 16..22 are Milk. Only Rinse selects channel 23.
+constexpr uint8_t kSauceIdBase = 20;  // Sauce1 = 21
+constexpr uint8_t kMilkIdBase = 10;   // Milk1 = 11
 inline uint8_t channelFromId(uint16_t id) {
-  if (id >= 11 && id <= 18) return static_cast<uint8_t>(id - 10);
-  if (id >= 21 && id <= 34) return static_cast<uint8_t>(id - 12);
+  if (id > kSauceIdBase && id <= kSauceIdBase + kSauceCount)
+    return id - kSauceIdBase;
+  if (id > kMilkIdBase && id <= kMilkIdBase + kMilkCount)
+    return kSauceCount + (id - kMilkIdBase);
   return 0;
 }
 inline uint16_t idFromChannel(uint8_t ch) {
-  if (ch >= 1 && ch <= 8) return ch + 10;
-  if (ch >= 9 && ch <= 22) return ch + 12;
+  if (ch >= 1 && ch <= kSauceCount) return kSauceIdBase + ch;
+  if (ch > kSauceCount && ch <= kSauceCount + kMilkCount)
+    return kMilkIdBase + (ch - kSauceCount);
   return 0;
 }
 }  // namespace mbc2

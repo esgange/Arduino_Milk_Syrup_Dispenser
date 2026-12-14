@@ -70,7 +70,7 @@ Useful response fields:
 | `rc` / `error` / `error_name` | Command result and numeric/named error |
 | `status` | 0 idle, 1 active, 2 motor fault, 3 leak fault, 4 scale fault, 5 timeout, 6 aborted |
 | `phase` / `phase_name` | Idle, taring, motor-off delay, relay settling, running, finishing, fault |
-| `channel` | 1–8 Milk1–8, 9–22 Sauce1–14, 23 rinser; 0 none |
+| `channel` | 1–15 Sauce1–15, 16–22 Milk1–7, 23 rinser, 0 none |
 | `weight_x10` | Last recorded grams ×10; **not a fresh idle scale reading** |
 | `elapsed_x10` | Time since acceptance, seconds ×10; freezes when stopped |
 | `commissioned` | Software motor permission, not electrical qualification |
@@ -84,6 +84,10 @@ the latched error. After inputs have recovered continuously for 500 ms, `clear`
 returns to idle without starting anything. `clear` while busy returns Busy.
 
 ## Optional Python console
+
+Use the console and Mega firmware from the same revision. The console converts
+pin numbers to names before sending a command. Check that `list` shows Sauce1
+on D2, Sauce15 on D31 and Milk1 on D33.
 
 Python 3.8+ and pySerial are sufficient; no GUI or framework. Close Arduino Serial
 Monitor before starting it. Use the port you selected in the IDE; the utility
@@ -151,8 +155,8 @@ bypass a physical fault to make a test run.
 
 | Operator action | Expected behavior |
 | --- | --- |
-| `trigger Milk1 0.1` | D2 HIGH for 0.1 s after motor-off/relay delays; LOW supply selected; no scale needed |
-| `trigger Sauce1 0.5 speed` | D10 HIGH for 0.5 s; HIGH supply selected; no scale needed |
+| `trigger Milk1 0.1` | D33 HIGH for 0.1 s after motor-off/relay delays; LOW supply selected; no scale needed |
+| `trigger Sauce1 0.5 speed` | D2 HIGH for 0.5 s; HIGH supply selected; no scale needed |
 | `rinse 0.3` | D49 HIGH for 0.3 s after settling; confirms rinse duration is adjustable |
 | `trigger Milk1 5`, then `rinse 1` while active in Serial Monitor | Wait for the trigger reply first; rinse is rejected Busy and is not queued |
 | `abort` during an operation, or Ctrl-C in Python | Outputs stop, pending start cancelled, abort latched; no restart |

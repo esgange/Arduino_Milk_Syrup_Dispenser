@@ -4,6 +4,10 @@ Date: 2026-11-05. Upstream: [esgange/Arduino_Milk_Syrup_Dispenser](https://githu
 
 Scope: controller firmware and the interfaces needed to adapt it to the restored hardware. Original controller, reference master, scale, steam-wand sketches, and upstream PCB assets remain unchanged. This is not a complete audit of every peripheral firmware or an electrical certification.
 
+The channel assignments below describe the November 2026 audit. Firmware
+`0x0201` assigns channels 1–15 to Sauce, 16–22 to Milk and 23 to the rinser.
+See the [current hardware map](hardware-map.csv) for the updated names and IDs.
+
 ## Hardware evidence
 
 The user's chosen rollback is `Dispenser Motor Controller.before-implementation-20261104.epro2`, SHA-256:

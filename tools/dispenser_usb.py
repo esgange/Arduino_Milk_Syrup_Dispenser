@@ -21,6 +21,8 @@ ERRORS = ("None", "Busy", "MotorFault", "LeakFault", "ScaleFault", "Timeout",
 STATES = ("idle", "active", "motor fault", "leak fault", "scale fault", "timeout", "aborted")
 PHASES = ("idle", "taring", "motor off delay", "relay settling", "running", "finishing", "fault")
 PINS = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45)
+SAUCE_COUNT = 15
+MILK_COUNT = len(PINS) - SAUCE_COUNT
 NUMERIC_FIELDS = ("rc", "error", "status", "phase", "channel", "scale",
                   "weight_x10", "elapsed_x10", "commissioned", "usb")
 HELP = """Commands (one at a time):
@@ -56,10 +58,10 @@ class Request:
 
 
 def motor_name(channel):
-    if 1 <= channel <= 8:
-        return f"Milk{channel}"
-    if 9 <= channel <= 22:
-        return f"Sauce{channel - 8}"
+    if 1 <= channel <= SAUCE_COUNT:
+        return f"Sauce{channel}"
+    if SAUCE_COUNT < channel <= len(PINS):
+        return f"Milk{channel - SAUCE_COUNT}"
     return "Rinser" if channel == 23 else "none"
 
 
@@ -67,14 +69,15 @@ def motor(text):
     match = re.fullmatch(r"(milk|m|sauce|s)([0-9]{1,2})", text.lower())
     if match:
         group, number = match[1], int(match[2])
-        maximum = 8 if group in ("milk", "m") else 14
-        if 1 <= number <= maximum:
-            return number if maximum == 8 else number + 8
+        if group in ("sauce", "s") and 1 <= number <= SAUCE_COUNT:
+            return number
+        if group in ("milk", "m") and 1 <= number <= MILK_COUNT:
+            return SAUCE_COUNT + number
     elif text.isascii() and text.isdecimal() and len(text) <= 2:
         pin = int(text)
         if pin in PINS:
             return PINS.index(pin) + 1
-    raise ValueError("Use Milk1..8 or Sauce1..14 (numeric selectors are Mega pins; D47 is unused).")
+    raise ValueError("Use Sauce1..15 or Milk1..7 (numeric selectors are Mega pins; D47 is unused).")
 
 
 def number(text, minimum, maximum, integer=False):

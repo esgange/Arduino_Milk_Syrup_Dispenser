@@ -38,7 +38,7 @@ class LineReceiver {
   size_t size_ = 0;
   bool invalid_ = false;
 };
-// Motor names Milk1..8/m1..8, Sauce1..14/s1..14; local numeric selectors
+// Motor names Sauce1..15/s1..15, Milk1..7/m1..7; local numeric selectors
 // remain Mega pin numbers, matching the legacy local CLI (not Modbus IDs).
 bool parseCli(const char* line, Command& command);
 }  // namespace mbc2
