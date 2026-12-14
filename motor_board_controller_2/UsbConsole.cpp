@@ -7,13 +7,14 @@ namespace mbc2 {
 // This is queued text only; it never executes the example commands.
 static const char kHelpText[] =
     "Motor Board Controller 2 - USB debug (115200 baud)\r\n"
-    "D23 HIGH at boot 0.5-20s until a command or fault.\r\n"
+    "Motor speed is HIGH for manual use from 0.5 to 20 s after boot\r\n"
+    "or until the first command or fault.\r\n"
     "help | list | status | clear | abort\r\n"
-    "Channels 1..15 Sauce1..15, 16..22 Milk1..7, 23 Rinser. Numbers are Mega pins.\r\n"
-    "trigger <motor> <seconds> [speed] (LOW; speed=HIGH)\r\n"
-    "rinse <seconds> (HIGH; 0.1..600 s)\r\n"
+    "<motor> = Sauce1..15 or Milk1..7\r\n"
+    "trigger <motor> <seconds> [speed] (LOW, speed=HIGH)\r\n"
+    "rinse <seconds> (HIGH, 0.1-600 s)\r\n"
     "dispense <motor> <grams> <slowPct> <softPct> <timeout_s>\r\n"
-    "One decimal; timeout integer. Accepted != completed; poll status.\r\n";
+    "One decimal max. Integer timeout. Poll status for completion.\r\n";
 
 static const char* commandName(uint16_t opcode) {
   switch (opcode) {
@@ -121,9 +122,10 @@ void UsbConsole::service() {
     if (help) {
       prefix = kHelpText;
     } else if (list) {
-      prefix = "Sauce1..15: D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D25 D27 D29 D31\r\n"
-               "Milk1..7: D33 D35 D37 D39 D41 D43 D45\r\n"
-               "Rinser: D49. D47 is unused. Numbers are Mega pins.\r\n";
+      prefix = "Channels 1-15   Sauce1..Sauce15 (s1..s15)\r\n"
+               "Channels 16-22  Milk1..Milk7 (m1..m7)\r\n"
+               "Channel 23      Rinser (use rinse)\r\n"
+               "Use motor names or aliases for trigger and dispense.\r\n";
     }
     const Error error = static_cast<Error>(pendingResult_[1]);
     const bool start = parsed && (command.opcode == Trigger || command.opcode == Rinse ||

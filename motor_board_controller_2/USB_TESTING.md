@@ -54,8 +54,19 @@ These commands do not request an actuator start. A dry/healthy board should repo
 input or wiring rather than disabling protection. `commissioned=0` means the
 uploaded firmware is locked. Missing `usb=2` means it predates this USB update.
 
+The startup guide and `help` describe the manual speed setting.
+
+```text
+Motor speed is HIGH for manual use from 0.5 to 20 s after boot
+or until the first command or fault.
+```
+
+The Mega leaves motor outputs off during this window. Pressing a manual
+button can run a motor. If the controller stays idle, manual speed returns
+to LOW at 20 seconds.
+
 The Serial Monitor displays reset flags, the startup guide, boot status and
-command replies, **not a continuous log**. Send `help` to display the guide again
+command replies. Send `help` to display the guide again
 if you opened the monitor after startup and missed it. Printing the guide
 does not execute any commands. Sending `help`, `list` or `status` ends the manual
 HIGH window. The Python console sends `status` on connection.
@@ -104,9 +115,11 @@ recognizes the older `ack=ok rc=0 error=0` abort reply with a fault status.
 
 ## Optional Python console
 
-Use the console and Mega firmware from the same revision. The console converts
-pin numbers to names before sending a command. Check that `list` shows Sauce1
-on D2, Sauce15 on D31 and Milk1 on D33.
+Use the console and Mega firmware from the same revision. Check that `list`
+shows Sauce1–15 on channels 1–15, Milk1–7 on channels 16–22 and the rinser
+on channel 23. Use names or aliases such as `Sauce15` or `m1` in commands.
+Channel numbers identify status entries. Bare numbers retain the
+[legacy selector mapping](README.md#commands-and-compatibility).
 
 Python 3.8+ and pySerial are sufficient; no GUI or framework. Close Arduino Serial
 Monitor before starting it. Use the port you selected in the IDE; the utility

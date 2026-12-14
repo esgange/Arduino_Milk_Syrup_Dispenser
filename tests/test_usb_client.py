@@ -2,7 +2,7 @@
 
 import unittest
 
-from tools.dispenser_usb import Client, SessionError, describe, parse_request, parse_response
+from tools.dispenser_usb import HELP, Client, SessionError, describe, parse_request, parse_response
 
 
 def reply(cmd="status", **values):
@@ -328,6 +328,12 @@ class UsbClientTests(unittest.TestCase):
             client, _, _, _ = self.rig([(b"status\n", data)])
             with self.assertRaises(SessionError):
                 client.command(parse_request("status"))
+
+    def test_operator_help_and_errors_use_motor_names(self):
+        self.assertIn("Sauce1..15 or Milk1..7", HELP)
+        with self.assertRaisesRegex(ValueError, "Sauce1.*Milk1") as error:
+            parse_request("trigger Milk8 1")
+        self.assertNotRegex(HELP + str(error.exception), r"(?i)\bpins?\b|\bD[0-9]+\b")
 
     def test_numeric_validation_and_selection(self):
         for text, wire, channel in (

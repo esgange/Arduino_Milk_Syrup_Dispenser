@@ -28,7 +28,7 @@ MILK_COUNT = len(PINS) - SAUCE_COUNT
 NUMERIC_FIELDS = ("rc", "error", "status", "phase", "channel", "scale",
                   "weight_x10", "elapsed_x10", "commissioned", "usb")
 HELP = """Commands (one at a time):
-  list                              show motors and pins
+  list                              show motor names and channels
   status                            show controller state and last recorded weight
   clear                             clear recovered faults; never starts a motor
   abort                             stop and latch Aborted
@@ -39,7 +39,7 @@ HELP = """Commands (one at a time):
   help | quit
 Starts wait for completion. Ctrl-C requests abort; an outstanding reply is read
 first (up to --reply-timeout). This is not an independent emergency stop.
-LOW = adjustable LM2596 rail; HIGH = raw 24 V. No PWM or voltage adjustment.
+Use Sauce1..15 or Milk1..7. Trigger defaults to LOW speed.
 """
 
 
@@ -79,7 +79,7 @@ def motor(text):
         pin = int(text)
         if pin in PINS:
             return PINS.index(pin) + 1
-    raise ValueError("Use Sauce1..15 or Milk1..7 (numeric selectors are Mega pins; D47 is unused).")
+    raise ValueError("Use Sauce1..15 (s1..s15) or Milk1..7 (m1..m7).")
 
 
 def number(text, minimum, maximum, integer=False):
@@ -106,7 +106,7 @@ def parse_request(line):
         duration = number(parts[2], 0.1, 600)
         rail = parts[3].lower() if len(parts) == 4 else "low"
         if rail not in ("low", "high", "speed", "s"):
-            raise ValueError("Rail must be low or high (speed also means HIGH).")
+            raise ValueError("Choose low or high motor speed. The speed option also selects HIGH.")
         wire = f"trigger {motor_name(channel)} {parts[2]}" + (" speed" if rail != "low" else "")
         return Request(wire, command, channel, duration + 5)
     if command == "rinse" and len(parts) == 2:

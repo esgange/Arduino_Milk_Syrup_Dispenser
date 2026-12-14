@@ -15,8 +15,8 @@ Milk1–7, and channel 23 to the rinser. It embeds the `BoardConfig`, `Controlle
 `ScaleProtocol`, `OperationJournal`, `UsbConsole` and Mega sketch sources. Motor commands are enabled with
 `kHardwareCommissioned = true`. Physical fault shutdowns, timeouts, abort, relay
 delays, the one-actuator restriction, and Modbus fault reporting remain active.
-On a healthy startup D23 selects HIGH from 0.5 s until 20 s or the first
-command or fault. The Mega leaves motor and rinser outputs off. A manual
+On a healthy startup, manual motor speed is HIGH from 0.5 s until 20 s
+or the first command or fault. The Mega leaves motor and rinser outputs off. A manual
 button can run a motor independently, even during abort. Read the
 [manual button and relay notes](../motor_board_controller_2/README.md#manual-buttons-and-the-startup-relay)
 before testing. A timed trigger or rinse must start within 1 s of acceptance.
@@ -28,7 +28,7 @@ stops for 500 ms before the relay selects LOW and remains off for another
 
 Disconnect external motor power before uploading. Select Arduino Mega or Mega
 2560 / ATmega2560, using Arduino AVR Boards 1.8.6. The standalone sketch compiled
-with 19,028 bytes of flash and 2,971 bytes of static RAM. This build has not
+with 19,044 bytes of flash and 2,987 bytes of static RAM. This build has not
 been uploaded to the Mega.
 
 After a successful manual upload, open Serial Monitor at 115200 baud / New Line.

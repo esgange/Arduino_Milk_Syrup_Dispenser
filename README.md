@@ -15,7 +15,7 @@ See the [upgrade and recovery checklist](motor_board_controller_2/RELIABILITY.md
 USB command syntax and the 500 g calibration procedure remain unchanged.
 
 **Manual buttons share the speed relay.** With healthy inputs and no commands,
-the Mega selects HIGH on D23 from 0.5 s to 20 s after startup. It leaves all
+the Mega selects HIGH motor speed from 0.5 s to 20 s after startup. It leaves all
 motor and rinser enables off. A held button can run a motor independently of
 the Mega, even during an abort. See [manual operation](motor_board_controller_2/README.md#manual-buttons-and-the-startup-relay).
 

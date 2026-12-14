@@ -543,7 +543,9 @@ static void testTimedStartDeadline() {
 static void testBoundedUsbOutput() {
   Rig r; UsbConsole usb(r.c); usb.begin();
   const std::string boot = drainUsb(usb);
-  assert(boot.size() < 640 && boot.find("D23 HIGH") != std::string::npos);
+  assert(boot.size() < 640);
+  assert(boot.find("Motor speed is HIGH for manual use from 0.5 to 20 s after boot\r\n"
+                   "or until the first command or fault.\r\n") != std::string::npos);
   for (unsigned i = 0; i < 10000; ++i) {
     feedUsb(usb, "help\n");
     feedUsb(usb, "status\n");
@@ -623,7 +625,7 @@ static void testUsbBusyAndCompletion() {
 static void testUsbHelpFaultsAndInvalid() {
   Rig r; UsbConsole usb(r.c); usb.begin();
   const auto boot = drainUsb(usb);
-  assert(boot.find("1..15 Sauce1..15, 16..22 Milk1..7, 23 Rinser") != std::string::npos);
+  assert(boot.find("<motor> = Sauce1..15 or Milk1..7\r\n") != std::string::npos);
   assert(boot.find("kind=boot cmd=none ack=state usb=2") != std::string::npos);
   assert(boot.find("commissioned=1\r\n") == boot.size() - strlen("commissioned=1\r\n"));
   assert(!r.hw.starts && r.hw.relays == 1 && r.hw.high && !r.hw.armedTarget && !r.c.busy());
@@ -631,13 +633,17 @@ static void testUsbHelpFaultsAndInvalid() {
     feedUsb(usb, command);
     const auto text = drainUsb(usb);
     assert(text.size() < 640);
+    assert(text.find("pin") == std::string::npos);
+    for (size_t i = 1; i < text.size(); ++i)
+      assert(text[i - 1] != 'D' || text[i] < '0' || text[i] > '9');
     assert(text.find("kind=reply cmd=") != std::string::npos);
     assert(text.find("commissioned=1\r\n") == text.size() - strlen("commissioned=1\r\n"));
     if (text.find("cmd=help") != std::string::npos)
       assert(text.substr(0, text.find("kind=")) == boot.substr(0, boot.find("kind=")));
     else {
-      assert(text.find("Sauce1..15: D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D25 D27 D29 D31\r\n") == 0);
-      assert(text.find("Milk1..7: D33 D35 D37 D39 D41 D43 D45\r\nRinser: D49") != std::string::npos);
+      assert(text.find("Channels 1-15   Sauce1..Sauce15 (s1..s15)\r\n"
+                       "Channels 16-22  Milk1..Milk7 (m1..m7)\r\n"
+                       "Channel 23      Rinser (use rinse)\r\n") == 0);
     }
   }
   assert(!r.hw.starts && !r.c.busy());
