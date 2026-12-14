@@ -107,7 +107,9 @@ void UsbConsole::service() {
     const Error error = static_cast<Error>(pendingResult_[1]);
     const bool start = parsed && (command.opcode == Trigger || command.opcode == Rinse ||
                                  command.opcode == Dispense);
-    const char* ack = parsed && command.opcode == Status ? "state" :
+    // ABORT executed. Its error describes the resulting state, not a rejection.
+    const bool state = parsed && (command.opcode == Status || command.opcode == Abort);
+    const char* ack = state ? "state" :
                       error != None ? "rejected" : start ? "accepted" : "ok";
     status(pendingResult_, "reply", help ? "help" : list ? "list" :
            parsed ? commandName(command.opcode) : "invalid", ack, prefix);

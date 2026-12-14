@@ -44,12 +44,13 @@ CN31 is not an independently scanned GPIO button panel. Its motor-button branche
 
 - All motor/rinser output latches are set LOW before their pin direction is enabled. Relay coil starts de-energized. A bootloader/reset interval is outside this sketch's control; external enable pull-downs/interlocks are still required.
 - All starts require healthy inputs for 500 ms. Any sampled leak or motor fault stops every commanded load and latches the first fault. There is no old 0.5–3 second running-fault debounce; nuisance trips must be investigated, not bypassed.
-- Faults stop dispensing, triggering, rinsing, and pending starts. `abort` stops without servicing a pending start first. `clear` is rejected while busy and until fault inputs have been continuously healthy for 500 ms. Clearing does not restart anything.
-- A rail change means: motor OFF, wait 100 ms, change relay, wait 50 ms, then motor ON. These are **initial bench-test values**, not proof that inductive current has decayed. The relay remains in its last position after completion/fault to avoid immediate contact switching under a decaying load.
+- Faults stop dispensing, triggering, rinsing, and pending starts. Even from idle, `abort` turns off the outputs and latches `Aborted` (status 6, error 8). A prior fault keeps priority. New starts remain blocked until `clear` succeeds. Clearing requires no active operation and 500 ms of continuously healthy fault inputs. It never restarts a motor.
+- At startup of an operation the controller holds the motor OFF for 100 ms, selects the supply and waits 50 ms for the relay before starting the motor. The HIGH to LOW transition during dispensing uses a longer rest as described below. These bench timings still need physical verification. The relay remains in its last position after completion or a fault.
 - `kHighRailRelayLevel = true` retains the old assumption that D23 HIGH selects raw 24 V. Confirm contact polarity on the physical relay before enabling outputs; change this setting if needed. LOW is the existing LM2596 rail, intended approximately 7.5–12 V, with no hardware adjustment made here.
 - Trigger defaults to LOW; `speed` selects HIGH. Rinse selects HIGH, matching the legacy command. Timed-run duration counts actual output-on time after relay settling. Range: 0.1–600.0 s.
 - Dispense tares/arms the selected scale while all motors are OFF. It waits at least 3 s, then requires three near-zero readings (within 0.2 g and below the stop threshold). No valid tare by 5 s faults. This reduces the old tare race but **is not a freshness/ready handshake**.
-- Dispense starts HIGH, except `slowPct=0` starts LOW. It switches to LOW at `target * slowPct / 100`, using the same off/relay delays. Maximum target is 999.0 g; targets must be positive.
+- Dispense starts HIGH unless the slowdown threshold rounds to zero, including `slowPct=0`, which starts LOW. Targets must be positive and at most 999.0 g.
+- At `target * slowPct / 100`, a running HIGH motor turns OFF for **500 ms** before the relay selects LOW. The motor stays OFF for another 50 ms while the relay settles, so the earliest LOW restart is 550 ms after stopping. Scale polling, fault checks, abort and the original timeout remain active. Reaching the cutoff or receiving a scale hit during either wait cancels the restart and enters finishing.
 - `softPct` keeps the legacy *implemented* viscosity curve: early offset = `max(0, 0.25 - 0.005 * softPct)` grams, rounded to 0.1 g (0–0.3 g). The old README's “1.5 g” statement was incorrect. A target/soft threshold or scale hit stops the output; after 500 ms settling the operation completes, even if final weight is slightly below target. There is **no automatic top-up**. Recalibrate recipes and check reported final weight.
 - Dispense timeout is strict: 1–600 integer seconds from command acceptance, including tare and relay delays. Use more than about 3.3 s to allow a normal start. Timeout stops and latches; the old 3-second extra-dose retry is removed.
 - I2C uses 100 kHz, with Wire timeout/reset enabled (5 ms per timed wait). Reads are scheduled every 50 ms. Short/invalid/failed reads stop immediately on return. No read for 250 ms after tare stops dispensing, including when serial traffic starves polling. This detects missing reads, **not frozen values returned by a responsive scale**.
@@ -97,7 +98,7 @@ Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 | Result address | Meaning |
 | --- | --- |
 | 0x0100 | Result: 0=OK, 1=FAIL |
-| 0x0101 | Command error (below); STATUS reports the latched fault |
+| 0x0101 | Command error. STATUS and ABORT report the latched fault |
 | 0x0102 | System: 0=idle, 1=active, 2=motor fault, 3=leak fault, 4=scale fault, 5=timeout, 6=aborted |
 | 0x0103 | Sequence echo |
 | 0x0104 | Last weight, g ×10 |
@@ -105,12 +106,14 @@ Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 | 0x0106 | Last selected scale: 0=none/rinse, 1=Milk, 2=Sauce |
 | 0x0107 | Phase: 0=idle, 1=taring, 2=dead time, 3=relay settling, 4=running, 5=finishing, 6=fault |
 | 0x0108 | Last selected physical channel: 1–22=motor, 23=rinser, 0=none |
-| 0x0109 | Firmware version: 0x0201 |
+| 0x0109 | Firmware version 0x0202 |
 | 0x010A | Actuation-enable flag (USB field `commissioned`): 0=locked, 1=enabled; not electrical certification |
 
-Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, **9=HardwareLocked, 10=NotReady**. An accepted ABORT returns command success with fault status 6; an existing physical fault retains first-fault precedence.
+Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, **9=HardwareLocked, 10=NotReady**.
 
-Firmware `0x0201` accepts Sauce1–15 and Milk1–7. The Mega rejects Milk8 (ID 18) with BadArgs. The reference master still accepts that name and may display errors 9/10 without a friendly label. Its sequence is always zero: sequence values are echoed, **not deduplicated**, to preserve compatibility. Never blindly resend a timed-out start request; query status/weight and reconcile first. This protocol does not provide exactly-once dosing.
+Starting with `0x0202`, ABORT immediately returns the resulting fault on both USB and Modbus. Normally the result is 1, error 8, system status 6 and phase 6. USB uses `ack=state` to confirm the stop. A previously latched fault retains its own error and status. Firmware `0x0201` returned result 0 and error 0 for the stop itself.
+
+The Mega accepts Sauce1–15 and Milk1–7. It rejects Milk8 (ID 18) with BadArgs. The reference master still accepts that name and may display errors 9/10 without a friendly label. Its sequence is always zero: sequence values are echoed, **not deduplicated**, to preserve compatibility. Never blindly resend a timed-out start request; query status/weight and reconcile first. This protocol does not provide exactly-once dosing.
 
 ### Existing scale protocol
 

@@ -54,7 +54,7 @@ Error Controller::execute(const Command& c) {
   if (c.opcode == Abort) {
     checkInputs();
     latch(Aborted);
-    return None;
+    return fault_;  // Report the latched error immediately, including any earlier fault.
   }
   tick();  // Fresh inputs and deadlines before accepting ANY operation.
   const Error invalid = validate(c);
@@ -89,7 +89,6 @@ Error Controller::execute(const Command& c) {
   startedAt_ = phaseAt_ = hw_.nowMs();
   lastPoll_ = startedAt_;
   limitMs_ = c.opcode == Dispense ? uint32_t(c.timeoutS) * 1000 : uint32_t(c.durationX10) * 100;
-  lowApplied_ = false;
   if (c.opcode == Dispense) {
     slowAt_ = (uint32_t(c.targetX10) * c.slowPctX10 + 500) / 1000;
     // Preserve the actual legacy viscosity curve (not its erroneous README):
@@ -125,9 +124,10 @@ bool Controller::deadline() {
   return false;
 }
 
-void Controller::switchRail(bool high) {
+void Controller::switchRail(bool high, uint32_t motorOffMs) {
   hw_.outputsOff();
   desiredHigh_ = high;
+  motorOffMs_ = motorOffMs;
   phase_ = Phase::DeadTime;
   phaseAt_ = hw_.nowMs();
 }
@@ -161,10 +161,7 @@ void Controller::tick(bool allowScaleIo) {
       weight_ = sample.weightX10;
       if (phase_ == Phase::Taring) {
         zeros_ = weight_ <= kTareToleranceX10 && weight_ < stopAt_ && !sample.hit ? zeros_ + 1 : 0;
-        if (zeros_ >= kTareZeroSamples) {
-          lowApplied_ = slowAt_ == 0;
-          switchRail(!lowApplied_);
-        }
+        if (zeros_ >= kTareZeroSamples) switchRail(slowAt_ != 0);
         return;
       }
       // Check weight in EVERY post-tare phase, including relay dead time.
@@ -172,9 +169,9 @@ void Controller::tick(bool allowScaleIo) {
         hw_.outputsOff();
         phase_ = Phase::Finishing;
         phaseAt_ = now;
-      } else if (phase_ == Phase::Running && !lowApplied_ && weight_ >= slowAt_) {
-        lowApplied_ = true;
-        switchRail(false);
+      } else if (phase_ == Phase::Running && desiredHigh_ && weight_ >= slowAt_) {
+        // Keep polling the scale and checking stops while the motor coasts.
+        switchRail(false, kDispenseSlowdownRestMs);
       }
     }
   }
@@ -182,7 +179,7 @@ void Controller::tick(bool allowScaleIo) {
   now = hw_.nowMs();
   switch (phase_) {
     case Phase::DeadTime:
-      if (now - phaseAt_ >= kMotorOffBeforeRelayMs) {
+      if (now - phaseAt_ >= motorOffMs_) {
         hw_.selectRail(desiredHigh_);
         phase_ = Phase::RelaySettle;
         phaseAt_ = now;

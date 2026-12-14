@@ -214,8 +214,16 @@ class Client:
                     raise SessionError("Board reset during the session; operation outcome unknown. No restart was sent.")
                 if response["cmd"] != expected:
                     raise SessionError(f"Unexpected reply to {response['cmd']} while awaiting {expected}; session stopped.")
-                ack = ("state" if expected == "status" else "rejected" if response["rc"] else
-                       "accepted" if expected in ("trigger", "rinse", "dispense") else "ok")
+                if expected == "abort":
+                    # 0x0202 reports the resulting fault. Older builds acknowledged
+                    # the stop with error=0 and only identified the fault in status.
+                    fault = {2: 2, 3: 3, 4: 4, 5: 5, 6: 8}.get(response["status"])
+                    if fault is None or response["error"] not in (0, fault):
+                        raise SessionError("Abort reply does not confirm a latched fault.")
+                    ack = "state" if response["rc"] else "ok"
+                else:
+                    ack = ("state" if expected == "status" else "rejected" if response["rc"] else
+                           "accepted" if expected in ("trigger", "rinse", "dispense") else "ok")
                 if response["ack"] != ack:
                     raise SessionError("Unexpected acknowledgement; session stopped.")
                 return response
@@ -252,6 +260,9 @@ class Client:
         if not self.ready:
             raise SessionError("Session is not synchronized. Reconnect manually; do not repeat an uncertain dose.")
         response = self._exchange(request.wire, request.command)
+        if request.command == "abort":
+            self.emit("ABORT ACKNOWLEDGED: " + describe(response))
+            return response
         if response["rc"]:
             self.emit(("STATE: " if request.command == "status" else "REJECTED: ") + describe(response))
             return response
@@ -261,7 +272,7 @@ class Client:
                 raise SessionError("Start reply does not identify the requested active operation; outcome unknown.")
             self.emit("ACCEPTED (not completed): " + describe(response))
         else:
-            self.emit(("ABORT ACKNOWLEDGED: " if request.command == "abort" else "STATE: ") + describe(response))
+            self.emit("STATE: " + describe(response))
         return response
 
     def run(self, request):

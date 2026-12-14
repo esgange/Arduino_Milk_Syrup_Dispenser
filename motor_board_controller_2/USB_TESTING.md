@@ -66,7 +66,7 @@ Useful response fields:
 | `cmd` | Command being acknowledged; `invalid` means parsing failed |
 | `ack=accepted` | A start was accepted; **not** evidence of completion or fluid delivery |
 | `ack=rejected` | Command failed; inspect `error` / `error_name` |
-| `ack=state` | Status snapshot, including any latched fault |
+| `ack=state` | Status snapshot or the resulting fault after an executed abort |
 | `ack=ok` | Non-start command acknowledged; inspect status too |
 | `rc` / `error` / `error_name` | Command result and numeric/named error |
 | `status` | 0 idle, 1 active, 2 motor fault, 3 leak fault, 4 scale fault, 5 timeout, 6 aborted |
@@ -78,11 +78,16 @@ Useful response fields:
 
 For a successful start, expect `ack=accepted status=1`. Poll `status` until
 `status=0 phase=0` with the selected channel retained, or until a fault/abort state.
-A boot/reset or a clear is not proof of completion. An accepted `abort` normally
-returns `rc=0 error=0 status=6 phase=6`: the command succeeded and the aborted state
-is latched. A prior physical fault retains precedence. Subsequent `status` reports
-the latched error. After inputs have recovered continuously for 500 ms, `clear`
-returns to idle without starting anything. `clear` while busy returns Busy.
+A boot/reset or a clear is not proof of completion.
+
+Starting with firmware `0x0202`, an executed `abort` reports the latched fault
+immediately, even from idle. The usual reply includes
+`cmd=abort ack=state usb=2 rc=1 error=8 error_name=Aborted status=6 phase=6 phase_name=fault`.
+If there was an earlier fault, the reply identifies that fault instead.
+Subsequent `status` reports the same error. After the inputs have been healthy
+for 500 ms, `clear` returns to idle without starting anything. `clear` while
+busy returns Busy. Use the updated Python console with this firmware. It also
+recognizes the older `ack=ok rc=0 error=0` abort reply with a fault status.
 
 ## Optional Python console
 
@@ -160,15 +165,16 @@ bypass a physical fault to make a test run.
 | `trigger Sauce1 0.5 speed` | D2 HIGH for 0.5 s; HIGH supply selected; no scale needed |
 | `rinse 0.3` | D49 HIGH for 0.3 s after settling; confirms rinse duration is adjustable |
 | `trigger Milk1 5`, then `rinse 1` while active in Serial Monitor | Wait for the trigger reply first; rinse is rejected Busy and is not queued |
-| `abort` during an operation, or Ctrl-C in Python | Outputs stop, pending start cancelled, abort latched; no restart |
+| `abort` from idle, during an operation or during the speed change | Outputs off, pending start cancelled, Aborted error 8 latched until cleared |
 | `clear` after recovery | Idle, outputs remain off |
 | Reset/reopen the console | Boot/status only; no automatic actuator start |
 
 The Python console waits after a start, so use Ctrl-C to abort there. Use Serial
 Monitor for the explicit Busy check. Do not open both applications simultaneously.
-Check that every other motor output stays LOW and D47 remains unused. Capture the
-100 ms off interval and 50 ms relay settling interval with a scope; serial replies
-alone do not measure electrical timing.
+Check that every other motor output stays LOW and D47 remains unused. A scope
+can measure the 100 ms motor-off interval at initial start, the 500 ms rest
+before selecting LOW during dispensing and the 50 ms relay settling interval
+after each selection. Serial replies alone do not measure electrical timing.
 
 Without an attached suitable scale, `dispense` is expected to fail with ScaleFault
 or time out; it is not the first output test. With powered scales but motor power
@@ -197,10 +203,12 @@ dispense Milk1 120 50 50 45
 (intended approximately 7.5–12 V); HIGH is raw 24 V. Firmware switches supplies;
 it does not adjust voltage or provide PWM speed control.
 
-The dispense example tares the Milk scale at 0x2A, targets 120 g, starts HIGH and
-switches LOW at 60 g. Legacy soft setting 50 requests no early cutoff. The 45 s
-timeout includes tare and relay delays; target completion includes settling and
-has no automatic top-up. Sauce uses 0x2B. Verify final delivered weight independently.
+The dispense example tares the Milk scale at 0x2A, targets 120 g and starts HIGH.
+At 60 g the motor turns OFF for 500 ms, then the relay selects LOW and settles
+for 50 ms before the motor can resume. A target reading or scale hit during
+either wait keeps the motor off. Legacy soft setting 50 requests no early cutoff.
+The 45 s timeout includes tare, the rest and relay delays. Completion includes
+settling without automatic top-up. Sauce uses 0x2B. Verify final delivered weight independently.
 The old scale protocol has no freshness counter or tare-complete acknowledgement:
 a frozen-but-responding scale remains an unresolved limitation.
 
@@ -212,9 +220,9 @@ make test
 make compile
 ```
 
-The C++ suite uses the actual Controller, Protocol, and UsbConsole under ASan/UBSan:
-13 test groups including 60,000 malformed/random Modbus frames and USB reply
-preservation, immediate abort, Busy rejection, completion/status, and fault cases.
+The C++ suite runs 14 test groups against Controller, Protocol and UsbConsole
+under ASan/UBSan. These cover 60,000 malformed/random Modbus frames, USB reply
+preservation, the slowdown rest, immediate abort, Busy rejection and fault cases.
 The Python suite uses simulated serial/time to check startup, parsing, acceptance
 versus completion, bounded waits, no retries, resets/disconnects, and Ctrl-C ordering.
 Neither suite opens a real serial port. `make compile` builds for Mega 2560 with

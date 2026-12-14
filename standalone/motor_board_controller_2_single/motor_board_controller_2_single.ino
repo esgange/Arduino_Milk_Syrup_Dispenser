@@ -42,6 +42,9 @@ constexpr uint8_t kScaleAddresses[2] = {0x2A, 0x2B};
 
 // Conservative starting values; verify coast/discharge time on the real load.
 constexpr uint32_t kMotorOffBeforeRelayMs = 100;
+constexpr uint32_t kDispenseSlowdownRestMs = 500;  // HIGH to LOW only, before relay selection.
+static_assert(kDispenseSlowdownRestMs >= kMotorOffBeforeRelayMs,
+              "Dispense rest must cover the minimum motor-off interval");
 constexpr uint32_t kRelaySettleMs = 50;
 constexpr uint32_t kHealthyBeforeClearMs = 500;
 constexpr uint32_t kScalePollMs = 50;
@@ -53,7 +56,7 @@ constexpr uint8_t kTareZeroSamples = 3;
 constexpr uint32_t kFinishSettleMs = 500;
 constexpr uint32_t kMaxRunMs = 600000;
 constexpr uint16_t kMaxTargetX10 = 9990;
-constexpr uint16_t kVersion = 0x0201;
+constexpr uint16_t kVersion = 0x0202;
 
 // Channels 1..15 are Sauce, 16..22 are Milk. Only Rinse selects channel 23.
 constexpr uint8_t kSauceIdBase = 20;  // Sauce1 = 21
@@ -133,14 +136,15 @@ class Controller {
   uint16_t operation_ = 0;
   uint8_t channel_ = 0, scale_ = 0, zeros_ = 0;
   uint16_t weight_ = 0, slowAt_ = 0, stopAt_ = 0;
-  bool desiredHigh_ = false, lowApplied_ = false;
+  bool desiredHigh_ = false;
   bool healthy_ = false, started_ = false;
   uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
+  uint32_t motorOffMs_ = 0;
   uint32_t runAt_ = 0, lastPoll_ = 0, limitMs_ = 0, elapsedMs_ = 0;
   void latch(Error error);
   bool checkInputs();
   bool deadline();
-  void switchRail(bool high);
+  void switchRail(bool high, uint32_t motorOffMs = kMotorOffBeforeRelayMs);
   void finish();
   static Error validate(const Command& command);
 };
@@ -273,7 +277,7 @@ Error Controller::execute(const Command& c) {
   if (c.opcode == Abort) {
     checkInputs();
     latch(Aborted);
-    return None;
+    return fault_;  // Report the latched error immediately, including any earlier fault.
   }
   tick();  // Fresh inputs and deadlines before accepting ANY operation.
   const Error invalid = validate(c);
@@ -308,7 +312,6 @@ Error Controller::execute(const Command& c) {
   startedAt_ = phaseAt_ = hw_.nowMs();
   lastPoll_ = startedAt_;
   limitMs_ = c.opcode == Dispense ? uint32_t(c.timeoutS) * 1000 : uint32_t(c.durationX10) * 100;
-  lowApplied_ = false;
   if (c.opcode == Dispense) {
     slowAt_ = (uint32_t(c.targetX10) * c.slowPctX10 + 500) / 1000;
     // Preserve the actual legacy viscosity curve (not its erroneous README):
@@ -344,9 +347,10 @@ bool Controller::deadline() {
   return false;
 }
 
-void Controller::switchRail(bool high) {
+void Controller::switchRail(bool high, uint32_t motorOffMs) {
   hw_.outputsOff();
   desiredHigh_ = high;
+  motorOffMs_ = motorOffMs;
   phase_ = Phase::DeadTime;
   phaseAt_ = hw_.nowMs();
 }
@@ -380,10 +384,7 @@ void Controller::tick(bool allowScaleIo) {
       weight_ = sample.weightX10;
       if (phase_ == Phase::Taring) {
         zeros_ = weight_ <= kTareToleranceX10 && weight_ < stopAt_ && !sample.hit ? zeros_ + 1 : 0;
-        if (zeros_ >= kTareZeroSamples) {
-          lowApplied_ = slowAt_ == 0;
-          switchRail(!lowApplied_);
-        }
+        if (zeros_ >= kTareZeroSamples) switchRail(slowAt_ != 0);
         return;
       }
       // Check weight in EVERY post-tare phase, including relay dead time.
@@ -391,9 +392,9 @@ void Controller::tick(bool allowScaleIo) {
         hw_.outputsOff();
         phase_ = Phase::Finishing;
         phaseAt_ = now;
-      } else if (phase_ == Phase::Running && !lowApplied_ && weight_ >= slowAt_) {
-        lowApplied_ = true;
-        switchRail(false);
+      } else if (phase_ == Phase::Running && desiredHigh_ && weight_ >= slowAt_) {
+        // Keep polling the scale and checking stops while the motor coasts.
+        switchRail(false, kDispenseSlowdownRestMs);
       }
     }
   }
@@ -401,7 +402,7 @@ void Controller::tick(bool allowScaleIo) {
   now = hw_.nowMs();
   switch (phase_) {
     case Phase::DeadTime:
-      if (now - phaseAt_ >= kMotorOffBeforeRelayMs) {
+      if (now - phaseAt_ >= motorOffMs_) {
         hw_.selectRail(desiredHigh_);
         phase_ = Phase::RelaySettle;
         phaseAt_ = now;
@@ -745,7 +746,9 @@ void UsbConsole::service() {
     const Error error = static_cast<Error>(pendingResult_[1]);
     const bool start = parsed && (command.opcode == Trigger || command.opcode == Rinse ||
                                  command.opcode == Dispense);
-    const char* ack = parsed && command.opcode == Status ? "state" :
+    // ABORT executed. Its error describes the resulting state, not a rejection.
+    const bool state = parsed && (command.opcode == Status || command.opcode == Abort);
+    const char* ack = state ? "state" :
                       error != None ? "rejected" : start ? "accepted" : "ok";
     status(pendingResult_, "reply", help ? "help" : list ? "list" :
            parsed ? commandName(command.opcode) : "invalid", ack, prefix);

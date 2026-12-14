@@ -26,6 +26,9 @@ constexpr uint8_t kScaleAddresses[2] = {0x2A, 0x2B};
 
 // Conservative starting values; verify coast/discharge time on the real load.
 constexpr uint32_t kMotorOffBeforeRelayMs = 100;
+constexpr uint32_t kDispenseSlowdownRestMs = 500;  // HIGH to LOW only, before relay selection.
+static_assert(kDispenseSlowdownRestMs >= kMotorOffBeforeRelayMs,
+              "Dispense rest must cover the minimum motor-off interval");
 constexpr uint32_t kRelaySettleMs = 50;
 constexpr uint32_t kHealthyBeforeClearMs = 500;
 constexpr uint32_t kScalePollMs = 50;
@@ -37,7 +40,7 @@ constexpr uint8_t kTareZeroSamples = 3;
 constexpr uint32_t kFinishSettleMs = 500;
 constexpr uint32_t kMaxRunMs = 600000;
 constexpr uint16_t kMaxTargetX10 = 9990;
-constexpr uint16_t kVersion = 0x0201;
+constexpr uint16_t kVersion = 0x0202;
 
 // Channels 1..15 are Sauce, 16..22 are Milk. Only Rinse selects channel 23.
 constexpr uint8_t kSauceIdBase = 20;  // Sauce1 = 21

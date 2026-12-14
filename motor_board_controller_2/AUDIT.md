@@ -4,8 +4,11 @@ Date: 2026-11-05. Upstream: [esgange/Arduino_Milk_Syrup_Dispenser](https://githu
 
 Scope: controller firmware and the interfaces needed to adapt it to the restored hardware. Original controller, reference master, scale, steam-wand sketches, and upstream PCB assets remain unchanged. This is not a complete audit of every peripheral firmware or an electrical certification.
 
-The channel assignments below describe the November 2026 audit. Firmware
-`0x0201` assigns channels 1–15 to Sauce, 16–22 to Milk and 23 to the rinser.
+The channel assignments and relay timing below describe the November 2026 audit.
+Since `0x0201`, channels 1–15 are Sauce, 16–22 are Milk and 23 is the rinser.
+Firmware `0x0202` reports the latched fault in the abort reply and extends the
+motor-off interval before a dispensing speed change to 500 ms. The initial
+100 ms wait and 50 ms relay settling interval remain unchanged.
 See the [current hardware map](hardware-map.csv) for the updated names and IDs.
 
 ## Hardware evidence

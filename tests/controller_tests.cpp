@@ -107,7 +107,7 @@ static void testCommissioningAndValidation() {
   deployedHardware.now += kRelaySettleMs;
   deployed.tick();
   assert(deployedHardware.active == 16);
-  assert(deployed.execute(cmd(Abort)) == None && !deployedHardware.active);
+  assert(deployed.execute(cmd(Abort)) == Aborted && !deployedHardware.active);
   // The optional locked configuration remains tested independently.
   Rig locked(false);
   for (const auto& c : {trigger(), rinse(), dispense()}) assert(locked.c.execute(c) == HardwareLocked);
@@ -127,17 +127,26 @@ static void testCommissioningAndValidation() {
   assert(!r.hw.starts && !r.hw.relays);
 }
 static void testInterlockAndTiming() {
+  Rig idle;
+  assert(idle.c.execute(cmd(Abort)) == Aborted);
+  assert(idle.c.phase() == Phase::Fault && !idle.c.busy());
+  assert(idle.c.execute(cmd(Status)) == Aborted);
+  for (const auto& start : {trigger(), rinse(), dispense()})
+    assert(idle.c.execute(start) == Aborted);
+  assert(!idle.hw.starts && !idle.hw.relays && !idle.hw.armedTarget);
+  assert(idle.c.execute(cmd(Clear)) == None && idle.c.phase() == Phase::Idle);
+  assert(idle.c.execute(cmd(Status)) == None && !idle.hw.active);
   Rig abortAtStart;
   assert(abortAtStart.c.execute(trigger()) == None);
   abortAtStart.advance(100);  // Relay changed; the output start is now pending.
   abortAtStart.hw.now += 50;  // Start is due, but the next event is ABORT.
-  assert(abortAtStart.c.execute(cmd(Abort)) == None);
+  assert(abortAtStart.c.execute(cmd(Abort)) == Aborted);
   assert(abortAtStart.hw.starts == 0 && abortAtStart.c.fault() == Aborted);
   for (const auto& initial : {trigger(), rinse(), dispense()}) {
     Rig r; assert(r.c.execute(initial) == None);
     for (const auto& other : {trigger(12), rinse(), dispense(), cmd(Clear)})
       assert(r.c.execute(other) == Busy);
-    assert(r.c.execute(cmd(Abort)) == None);
+    assert(r.c.execute(cmd(Abort)) == Aborted);
     r.advance(10000); assert(!r.hw.active && r.c.fault() == Aborted);
   }
   Rig r; assert(r.c.execute(trigger(35, 10, true)) == None);
@@ -196,12 +205,23 @@ static void testScaleAndTare() {
   late.hw.readDelay = 10000; late.advance(50);
   assert(late.c.fault() == Timeout && !late.hw.starts);
 }
-static void testDispenseAndNoRestart() {
-  Rig r; startDispense(r);
+static void beginSlowdown(Rig& r) {
+  startDispense(r);
   r.hw.sample.weightX10 = 500; r.advance(50);
   assert(!r.hw.active && r.c.phase() == Phase::DeadTime && r.hw.high);
-  r.advance(100); assert(!r.hw.active && !r.hw.high);
-  r.advance(50); assert(r.hw.active == 16);
+}
+static void testDispenseAndNoRestart() {
+  Rig r; beginSlowdown(r);
+  const unsigned reads = r.hw.reads;
+  r.advance(499);
+  assert(r.c.busy() && r.hw.high && !r.hw.active && r.hw.relays == 1);
+  assert(r.hw.reads == reads + 9 && r.hw.starts == 1);
+  r.advance(1);
+  assert(r.c.phase() == Phase::RelaySettle && !r.hw.high && !r.hw.active);
+  assert(r.hw.relayAt - r.hw.offAt == 500);
+  r.advance(49); assert(!r.hw.active);
+  r.advance(1); assert(r.hw.active == 16 && !r.hw.high && r.hw.starts == 2);
+  r.advance(100); assert(r.hw.active == 16 && r.hw.relays == 2);
   r.hw.sample.weightX10 = 1000; r.advance(50);
   assert(!r.hw.active && r.c.phase() == Phase::Finishing);
   r.advance(500); assert(!r.c.busy() && r.c.fault() == None);
@@ -216,12 +236,48 @@ static void testDispenseAndNoRestart() {
   early.advance(1000); assert(!early.c.busy() && early.hw.starts == 1);
   Rig hit; startDispense(hit); hit.hw.sample.hit = true; hit.advance(50);
   assert(!hit.hw.active && hit.c.phase() == Phase::Finishing);
-  Rig duringSwitch; startDispense(duringSwitch);
-  duringSwitch.hw.sample.weightX10 = 500; duringSwitch.advance(50);
-  duringSwitch.hw.sample.weightX10 = 1000; duringSwitch.advance(50);
-  duringSwitch.advance(1000); assert(duringSwitch.hw.starts == 1 && !duringSwitch.hw.active);
   Rig low; c = dispense(); c.slowPctX10 = 0;
   assert(low.c.execute(c) == None); low.advance(3250); assert(low.hw.active && !low.hw.high);
+  low.advance(600); assert(low.hw.active && low.hw.starts == 1 && low.hw.relays == 1);
+}
+static void testSlowdownStops() {
+  // A target or scale hit at either boundary cancels the pending LOW run.
+  for (uint32_t after : {50u, 500u, 550u}) {
+    Rig r; beginSlowdown(r);
+    r.advance(after - 1);
+    if (after == 550) r.hw.sample.hit = true;
+    else r.hw.sample.weightX10 = 1000;
+    r.advance(1);
+    assert(r.c.phase() == Phase::Finishing && !r.hw.active);
+    assert(r.hw.relays == (after == 550 ? 2u : 1u));
+    r.advance(1000); assert(!r.c.busy() && r.hw.starts == 1);
+  }
+  for (uint32_t after : {250u, 500u, 550u}) {
+    Rig r; beginSlowdown(r);
+    r.advance(after - 1);
+    ++r.hw.now;  // Abort takes priority even on the exact relay/start tick.
+    assert(r.c.execute(cmd(Abort)) == Aborted);
+    assert(r.c.execute(cmd(Status)) == Aborted && r.c.phase() == Phase::Fault);
+    assert(r.hw.relays == (after == 550 ? 2u : 1u));
+    r.advance(1000);
+    assert(r.c.execute(dispense()) == Aborted && r.hw.starts == 1 && !r.hw.active);
+    assert(r.c.execute(cmd(Clear)) == None);
+    r.advance(1000); assert(!r.hw.active && r.hw.starts == 1);
+  }
+  for (Error fault : {LeakFault, MotorFault, ScaleFault}) {
+    Rig r; beginSlowdown(r); r.advance(499);
+    r.hw.input = {fault == MotorFault, fault == LeakFault};
+    r.hw.readOk = fault != ScaleFault;
+    r.advance(1000);
+    assert(r.c.fault() == fault && r.hw.starts == 1 && r.hw.relays == 1);
+    assert(r.c.execute(cmd(Abort)) == fault);
+  }
+  Rig timeout; startDispense(timeout);
+  timeout.advance(6450);  // 9700 ms since acceptance, 300 ms to timeout.
+  timeout.hw.sample.weightX10 = 500; timeout.advance(50);
+  assert(timeout.c.phase() == Phase::DeadTime);
+  timeout.advance(250);
+  assert(timeout.c.fault() == Timeout && timeout.hw.starts == 1 && timeout.hw.relays == 1);
 }
 static void testStarvationAndWrap() {
   Rig flood; startDispense(flood); flood.advance(250, false);
@@ -235,6 +291,9 @@ static void testStarvationAndWrap() {
   assert(!wrap.hw.active && !wrap.c.busy() && wrap.hw.starts == 1);
   Rig wrapDispense(true, UINT32_MAX - 1000); startDispense(wrapDispense);
   wrapDispense.advance(6750); assert(wrapDispense.c.fault() == Timeout);
+  Rig wrapRest(true, UINT32_MAX - 4000); beginSlowdown(wrapRest);
+  wrapRest.advance(499); assert(wrapRest.hw.high && !wrapRest.hw.active);
+  wrapRest.advance(51); assert(!wrapRest.hw.high && wrapRest.hw.active == 16);
 }
 static std::vector<uint8_t> frame(std::vector<uint16_t> regs,
                                  uint16_t readStart = 0x100, uint16_t readQty = 11,
@@ -266,7 +325,9 @@ static void testModbus() {
   assert(transact(r, frame({12, 0, 11, 10, 0}), out) == 27 && out[6] == Busy);
   assert(r.hw.active == 15);
   assert(transact(r, frame({3, 0}), out) == 27 && !r.hw.active && r.c.fault() == Aborted);
+  assert(out[4] == 1 && out[6] == Aborted && out[8] == 6 && out[18] == 6);
   assert(transact(r, frame({1, 0}), out) == 27 && out[6] == Aborted);
+  assert(transact(r, frame({2, 0}), out) == 27 && out[4] == 0 && out[8] == 0);
   Rig locked(false); assert(transact(locked, f, out) == 27 && out[6] == HardwareLocked);
   for (const auto& bad : {
       frame({12,0,11,10,0}, 0x100, 0), frame({12,0,11,10,0}, 0x100, 12),
@@ -287,7 +348,7 @@ static void testModbus() {
   assert(transact(x, frame({12,0,18,10,0}), out) == 27 && out[6] == BadArgs && !x.c.busy());
   assert(transact(x, frame({99,0}), out) == 27 && out[6] == InvalidCommand);
   assert(transact(x, frame({1,0}, 0x109, 2), out) == 9);
-  assert(out[3] == 2 && out[4] == 1 && out[6] == 1);
+  assert(out[3] == 2 && out[4] == 2 && out[6] == 1);  // Firmware 0x0202, enabled.
 }
 static void testReceiveAndCli() {
   RtuReceiver rx;
@@ -376,8 +437,8 @@ static void testUsbRepliesAndAbort() {
   assert(oldStatus.find("status=1 phase=3") != std::string::npos);
   usb.service();
   const std::string aborted = drainUsb(usb);
-  assert(aborted.find("cmd=abort ack=ok") != std::string::npos);
-  assert(aborted.find("rc=0 error=0") != std::string::npos);
+  assert(aborted.find("cmd=abort ack=state") != std::string::npos);
+  assert(aborted.find("rc=1 error=8 error_name=Aborted") != std::string::npos);
   assert(aborted.find("status=6 phase=6") != std::string::npos);
   r.advance(1000); assert(!r.hw.starts && !usb.hasOutput());
   feedUsb(usb, "status\n");
@@ -444,13 +505,15 @@ static void testUsbHelpFaultsAndInvalid() {
   assert(fault.find("error=3 error_name=LeakFault") != std::string::npos);
   assert(fault.find("status=3 phase=6 phase_name=fault") != std::string::npos);
   feedUsb(usb, "abort\n");
-  assert(drainUsb(usb).find("status=3 phase=6") != std::string::npos);
+  const auto keptFault = drainUsb(usb);
+  assert(keptFault.find("cmd=abort ack=state") != std::string::npos);
+  assert(keptFault.find("error=3 error_name=LeakFault status=3 phase=6") != std::string::npos);
   assert(!r.hw.active && r.c.fault() == LeakFault);
 }
 int main() {
   testMapping(); testCommissioningAndValidation(); testInterlockAndTiming();
   testFaultsEveryPhase(); testScaleAndTare(); testDispenseAndNoRestart();
-  testStarvationAndWrap(); testModbus(); testReceiveAndCli(); testFuzz();
+  testSlowdownStops(); testStarvationAndWrap(); testModbus(); testReceiveAndCli(); testFuzz();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
-  puts("PASS: 13 test groups, including USB transport and 60,000 malformed/random Modbus frames");
+  puts("PASS: 14 test groups, including USB transport and 60,000 malformed/random Modbus frames");
 }

@@ -12,7 +12,7 @@ def reply(cmd="status", **values):
     data.update(values)
     if data["error"]:
         data["rc"] = 1
-        data["ack"] = "state" if cmd == "status" else "rejected"
+        data["ack"] = "state" if cmd in ("status", "abort") else "rejected"
     return (" ".join(f"{key}={value}" for key, value in data.items()) + "\r\n").encode()
 
 
@@ -223,7 +223,7 @@ class UsbClientTests(unittest.TestCase):
         client, port, _, messages = self.rig([
             (b"trigger Milk1 5\n", active("trigger")),
             (b"status\n", active(phase=4, elapsed_x10=3)),
-            (b"abort\n", reply("abort", status=6, phase=6, channel=16, scale=1))
+            (b"abort\n", reply("abort", error=8, status=6, phase=6, channel=16, scale=1))
         ], cancelled=lambda: cancelled[0])
         def on_read():
             if len(port.writes) == 2 and len(port.buffer) < 80:
@@ -233,6 +233,26 @@ class UsbClientTests(unittest.TestCase):
         self.assertEqual(result["status"], 6)
         self.assertEqual(port.writes[-1], b"abort\n")
         self.assertTrue(messages[-1].startswith("ABORT ACKNOWLEDGED"))
+        self.assertIn("error Aborted (8)", messages[-1])
+
+    def test_abort_reports_the_first_fault_and_accepts_legacy_ack(self):
+        for error, state in ((2, 2), (3, 3), (4, 4), (5, 5), (8, 6), (0, 6)):
+            with self.subTest(error=error):
+                client, port, _, messages = self.rig([
+                    (b"abort\n", reply("abort", error=error, status=state, phase=6))
+                ])
+                result = client.run(parse_request("abort"))
+                self.assertEqual(result["error"], error)
+                self.assertTrue(messages[-1].startswith("ABORT ACKNOWLEDGED"))
+                self.assertEqual(port.writes, [b"abort\n"])
+
+    def test_abort_requires_a_matching_fault_state(self):
+        for data in (reply("abort"), active("abort"), reply("abort", error=8, status=3, phase=6)):
+            client, _, _, messages = self.rig([(b"abort\n", data)])
+            with self.assertRaises(SessionError):
+                client.command(parse_request("abort"))
+            self.assertFalse(client.ready)
+            self.assertEqual(messages, [])
 
     def test_cancel_during_start_reply_or_rejection_still_aborts(self):
         for start_reply in (active("trigger"), active("trigger", error=1, ack="rejected")):

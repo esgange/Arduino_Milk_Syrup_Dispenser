@@ -59,14 +59,15 @@ class Controller {
   uint16_t operation_ = 0;
   uint8_t channel_ = 0, scale_ = 0, zeros_ = 0;
   uint16_t weight_ = 0, slowAt_ = 0, stopAt_ = 0;
-  bool desiredHigh_ = false, lowApplied_ = false;
+  bool desiredHigh_ = false;
   bool healthy_ = false, started_ = false;
   uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
+  uint32_t motorOffMs_ = 0;
   uint32_t runAt_ = 0, lastPoll_ = 0, limitMs_ = 0, elapsedMs_ = 0;
   void latch(Error error);
   bool checkInputs();
   bool deadline();
-  void switchRail(bool high);
+  void switchRail(bool high, uint32_t motorOffMs = kMotorOffBeforeRelayMs);
   void finish();
   static Error validate(const Command& command);
 };
