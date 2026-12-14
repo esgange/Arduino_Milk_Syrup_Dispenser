@@ -4,9 +4,10 @@ Arduino Mega 2560 firmware for the restored Dispenser Motor Controller: **22 mot
 
 For the current USB workflow, start with [USB control, manual Arduino IDE upload, and testing](USB_TESTING.md). The optional [Python console](../tools/dispenser_usb.py) keeps one serial session open and distinguishes acceptance, completion, and faults.
 
-The [December Mega serial observations](BOARD-REFERENCE-20261214.md) document
-the installed board's help and idle status. Its console differs from the
-Controller 2 firmware described here. The installed revision is unknown.
+The [December Mega serial observations](BOARD-REFERENCE-20261214.md) record
+automatic startup help, idle status and all 22 motor pins. The installed
+firmware lists 14 sauce and 8 milk motors. Its pin numbers match Controller 2,
+but the ingredient names differ from channel 15 onward. Its revision is unknown.
 
 ## Status and motor enable
 
