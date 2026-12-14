@@ -2,6 +2,11 @@
 
 Nano Every firmware for a 3-digit 7-seg display + HX711 load cell. Provides tare/cal UI and an I2C protocol for the dispenser controller.
 
+With [Mega Controller 2](../motor_board_controller_2/SCALE-COMPATIBILITY-20261214.md),
+use `0x2B` for Sauce and `0x2A` for Milk. The committed default is Sauce.
+The current reply can return cached weight during tare, calibration or sensor
+failure. See the linked audit before relying on automatic cutoff.
+
 ## Hardware
 - HX711: `DOUT=A2`, `SCK=A3`
 - Button: `A1` (active-LOW, pull-up)
