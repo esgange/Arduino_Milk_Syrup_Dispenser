@@ -2,14 +2,19 @@
 
 ## Motor Board Controller 2 — restored 22-motor hardware
 
-The updated Mega firmware is in [`motor_board_controller_2/`](motor_board_controller_2/README.md).
+The current Mega 2560 sketch is [motor_board_controller_2.ino](motor_board_controller_2/motor_board_controller_2.ino).
+Keep its companion files in the same folder. At startup it prints the command guide
+and boot status over USB at 115200 baud. See the [USB guide](motor_board_controller_2/USB_TESTING.md)
+and the [standalone Arduino IDE export](standalone/README.md).
+
 It uses **Milk1–8 + Sauce1–14**, plus the separate rinser. Sauce15/D47 is not connected on this board.
 Read the [audit and remaining hardware limitations](motor_board_controller_2/AUDIT.md) before use.
 The source now **enables motor commands at the user's request**, while retaining fault shutdowns, timeouts, and the one-motor interlock. Hardware qualification remains pending. The last confirmed upload is the earlier locked build; its [upload record](motor_board_controller_2/UPLOAD-20261105.md) remains available.
-Run `make test` for host regression tests and `make compile` for the Mega build; see the new README for tool setup.
+Run `make test` for host regression tests and `make compile` for the Mega build; see the [build instructions](motor_board_controller_2/README.md#build-and-tests) for tool setup.
 
-This branch also includes the local edits to the [scale firmware](dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino). The original four sketches are available on `main`.
-The sections below describe that **legacy system**, not commissioning instructions for Controller 2.
+The [scale firmware](dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino) is shared by both controllers.
+The [original four sketches](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/tree/9d6420103e18c97ad0af7508a2139b955e76a568) remain available in Git history.
+The following instructions apply only to the legacy system.
 
 ## Legacy system
 

@@ -1,8 +1,8 @@
 # Barns Dispenser
 
-Work in the current branch. The original four Arduino sketches are on `main`.
-The additional Mega controller, standalone sketch, and scale edits are on
-`motor-board-controller-2`.
+Use `motor_board_controller_2/` on `main` for Mega firmware development.
+The single-file sketch in `standalone/` is an export. The older Mega sketch
+in `dispenser_I2C_master_modbusRTU_slave/` is retained for reference.
 
 After each completed change, run the relevant checks and inspect the diff.
 Commit the files for that change and push the current branch to `origin`.

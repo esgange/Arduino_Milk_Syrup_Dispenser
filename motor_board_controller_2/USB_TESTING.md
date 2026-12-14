@@ -1,6 +1,6 @@
 # USB control and testing
 
-Work from the repository root, branch `motor-board-controller-2`.
+Run the commands below from the repository root on `main`.
 The source enables motor commands (`kHardwareCommissioned = true`); fault protection
 and the one-actuator restriction remain in force. This does **not** electrically
 qualify the board. The last confirmed upload is the earlier motor-disabled build
