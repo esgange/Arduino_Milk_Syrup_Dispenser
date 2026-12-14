@@ -10,7 +10,9 @@ and the [standalone Arduino IDE export](standalone/README.md).
 Channels **1–15** drive Sauce1–15, **16–22** drive Milk1–7, and **23** drives the rinser.
 See the [Mega pin and Modbus ID table](motor_board_controller_2/hardware-map.csv). D47 stays unused.
 Read the [audit and remaining hardware limitations](motor_board_controller_2/AUDIT.md) before use.
-The source now **enables motor commands at the user's request**, while retaining fault shutdowns, timeouts, and the one-motor interlock. Hardware qualification remains pending. The last confirmed upload is the earlier locked build; its [upload record](motor_board_controller_2/UPLOAD-20261105.md) remains available.
+The source now **enables motor commands at the user's request**, while retaining fault shutdowns, timeouts, and the one-motor interlock. Hardware qualification remains pending.
+The [December Mega serial observations](motor_board_controller_2/BOARD-REFERENCE-20261214.md)
+show a different console from this build and the [November upload](motor_board_controller_2/UPLOAD-20261105.md).
 Run `make test` for host regression tests and `make compile` for the Mega build; see the [build instructions](motor_board_controller_2/README.md#build-and-tests) for tool setup.
 
 The [scale firmware](dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino) is shared by both controllers.

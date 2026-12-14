@@ -2,7 +2,11 @@
 
 Arduino Mega 2560 firmware for the restored Dispenser Motor Controller: **22 motor outputs (Sauce1–15 + Milk1–7), plus one rinser**. Only one of these 23 outputs can be commanded on at a time. This is a new sketch; the original firmware remains unchanged.
 
-For the current USB workflow, start with [USB control, manual Arduino IDE upload, and testing](USB_TESTING.md). The optional [Python console](../tools/dispenser_usb.py) keeps one serial session open and distinguishes acceptance, completion, and faults. The latest USB changes are compiled/tested locally, not uploaded; the last confirmed board upload remains the earlier motor-disabled build.
+For the current USB workflow, start with [USB control, manual Arduino IDE upload, and testing](USB_TESTING.md). The optional [Python console](../tools/dispenser_usb.py) keeps one serial session open and distinguishes acceptance, completion, and faults.
+
+The [December Mega serial observations](BOARD-REFERENCE-20261214.md) document
+the installed board's help and idle status. Its console differs from the
+Controller 2 firmware described here. The installed revision is unknown.
 
 ## Status and motor enable
 

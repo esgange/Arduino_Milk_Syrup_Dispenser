@@ -3,9 +3,10 @@
 Run the commands below from the repository root on `main`.
 The source enables motor commands (`kHardwareCommissioned = true`); fault protection
 and the one-actuator restriction remain in force. This does **not** electrically
-qualify the board. The last confirmed upload is the earlier motor-disabled build
-recorded in [UPLOAD-20261105.md](UPLOAD-20261105.md). The USB changes described here
-were compiled and tested locally, **not uploaded or tested on the physical board**.
+qualify the board. The [November upload](UPLOAD-20261105.md) used a motor-disabled
+build. The [December board notes](BOARD-REFERENCE-20261214.md) show a different
+console with a `Mega One-Shot` banner. The instructions below describe Controller 2,
+which was compiled and tested locally.
 
 ## Manual Arduino IDE upload
 
