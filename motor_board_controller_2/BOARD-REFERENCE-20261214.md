@@ -1,5 +1,33 @@
 # Mega serial reference · 14 December 2026
 
+## Negative weight update
+
+At 14:52 Dubai time on 14 December 2026 the Mega 2560 received
+[`bb2bc59`](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/commit/bb2bc593d64157de455b04fb23303433ab60bcb1).
+Motor power was off and controls were idle. The previous application matched
+`1d510a7`. The programmer verified all 23,658 firmware bytes and confirmed
+that all 4,096 EEPROM bytes matched the backup. Both Nano Every boards kept
+their installed v2 firmware.
+
+The Mega now accepts the zero reported by either scale for a negative
+reading. It uses subsequent positive weights at 0.1 g precision even when
+the scale retains its negative-weight flag. Simulated dispensing covered
+this behavior with the installed Nano code. The live check used only
+`status` at 115200 baud and left the motors off.
+
+```text
+Boot | IDLE
+Manual speed=HIGH
+> status
+IDLE | speed=HIGH | Sauce scale=online | Milk scale=online
+Manual speed=LOW
+> status
+IDLE | speed=LOW | Sauce scale=online | Milk scale=online
+```
+
+The local backup, firmware image and verification logs are in
+`.tools/backups/mega-before-upload-20261214-Q3KVH7/`.
+
 ## USB decimal update and both scales online
 
 At 14:41 Dubai time on 14 December 2026 the Mega 2560 received
