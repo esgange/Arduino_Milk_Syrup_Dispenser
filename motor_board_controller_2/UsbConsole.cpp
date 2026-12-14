@@ -38,6 +38,9 @@ static const char* errorName(uint16_t error) {
     case InvalidCommand: return "InvalidCommand";
     case Aborted: return "Aborted";
     case HardwareLocked: return "HardwareLocked";
+    case SequenceError: return "SequenceError";
+    case LinkFault: return "LinkFault";
+    case Interrupted: return "Interrupted";
     case NotReady: return "NotReady";
     default: return "Unknown";
   }
@@ -82,10 +85,24 @@ void UsbConsole::begin() {
   controller_.result(controller_.fault(), 0, regs);
   status(regs, "boot", "none", "state", kHelpText);
 }
+void UsbConsole::expireLine() {
+  if (receiving_ && controller_.nowMs() - lineStarted_ >= kUsbLineDeadlineMs)
+    line_.feed('\0');  // Discard through the next terminator, including any suffix.
+}
 void UsbConsole::feed(char byte) {
-  if (canReceive() && line_.feed(byte)) lineReady_ = true;
+  if (!canReceive()) return;
+  expireLine();
+  if (!receiving_ && byte != '\r' && byte != '\n') {
+    receiving_ = true;
+    lineStarted_ = controller_.nowMs();
+  }
+  if (line_.feed(byte)) {
+    receiving_ = false;
+    lineReady_ = true;
+  }
 }
 void UsbConsole::service() {
+  expireLine();
   if (!lineReady_) return;
   Command command;
   const bool parsed = !line_.invalid() && parseCli(line_.line(), command);

@@ -18,6 +18,9 @@ class UsbConsole {
  private:
   Controller& controller_;
   LineReceiver line_;
+  uint32_t lineStarted_ = 0;
+  bool receiving_ = false;
+  void expireLine();
   bool lineReady_ = false, executed_ = false;
   uint16_t pendingResult_[11] = {};
   char output_[640] = {};

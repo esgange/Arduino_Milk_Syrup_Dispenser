@@ -307,6 +307,13 @@ class UsbClientTests(unittest.TestCase):
         self.assertEqual(client.command(parse_request("help"))["rc"], 0)
         self.assertEqual(messages[:2], ["help text", "second line"])
 
+    def test_link_fault_and_interrupted_dose(self):
+        for state, error in ((8, 12), (9, 13)):
+            data = reply("abort", error=error, status=state, phase=6)
+            client, _, _, _ = self.rig([(b"abort\n", data)])
+            self.assertEqual(client.command(parse_request("abort"))["error"], error)
+            self.assertIn(str(error), describe(parse_response(data.decode())))
+
     def test_bad_reply_formats(self):
         valid = reply().decode().strip()
         for data in ("", "junk", valid + " rc=0", valid.replace("usb=2", "usb=3"),

@@ -1,5 +1,6 @@
 #include "Controller.h"
 #include "Protocol.h"
+#include "OperationJournal.h"
 #include "UsbConsole.h"
 #include <assert.h>
 #include <stdio.h>
@@ -16,7 +17,18 @@ struct Fake : Hardware {
   unsigned starts = 0, relays = 0, reads = 0;
   bool high = false, armOk = true, readOk = true, faultDuringRead = false;
   Inputs input = {false, false};
-  ScaleSample sample = {0, false};
+  ScaleSample sample = {0, 0, 0, scale_v2::Valid};
+  uint16_t next = 1;
+  bool frozen = false, interrupted = false, saveOk = true;
+  unsigned cancels = 0;
+  bool restore(uint16_t& id) override { id = next; return !interrupted; }
+  bool save(uint16_t id, bool pending) override {
+    assert(!active);
+    if (!saveOk) return false;
+    next = id;
+    interrupted = pending;
+    return true;
+  }
   uint32_t nowMs() const override { return now; }
   Inputs inputs() override { return input; }
   void outputsOff() override {
@@ -35,7 +47,11 @@ struct Fake : Hardware {
     assert(now - offAt >= kMotorOffBeforeRelayMs);
     high = h; relayAt = now; ++relays;
   }
-  bool armScale(uint8_t scale, uint16_t target) override {
+  void cancelScale(uint8_t scale, uint16_t dose) override {
+    assert(!active && scale == armedScale && dose != 0); ++cancels;
+  }
+  bool armScale(uint8_t scale, uint16_t dose, uint16_t target) override {
+    sample.dose = dose;
     assert(active == 0);
     armedScale = scale; armedTarget = target; return armOk;
   }
@@ -43,7 +59,8 @@ struct Fake : Hardware {
     assert(scale == armedScale);
     ++reads; now += readDelay;
     if (faultDuringRead) input.motorFault = true;
-    s = sample; sample.hit = false; return readOk;
+    if (!frozen) ++sample.number;
+    s = sample; return readOk;
   }
 };
 struct Rig {
@@ -190,8 +207,8 @@ static void testScaleAndTare() {
   assert(failedArm.c.execute(dispense()) == ScaleFault); assert(!failedArm.hw.starts);
   Rig sauce; assert(sauce.c.execute(dispense(35)) == None);
   assert(sauce.hw.armedScale == 2 && sauce.hw.armedTarget == 1000);
-  sauce.advance(2999); assert(!sauce.hw.starts && !sauce.hw.reads);
-  sauce.hw.sample = {123, true}; sauce.advance(1000); assert(!sauce.hw.starts);
+  sauce.advance(2999); assert(!sauce.hw.starts && sauce.hw.reads == 59);
+  sauce.hw.sample.weightX10 = 123; sauce.advance(1000); assert(!sauce.hw.starts);
   sauce.advance(1001); assert(sauce.c.fault() == ScaleFault && !sauce.hw.starts);
   for (uint32_t after : {3000u, 3100u, 3200u, 3250u, 3300u}) {
     Rig r; assert(r.c.execute(dispense()) == None); r.advance(after);
@@ -238,7 +255,7 @@ static void testDispenseAndNoRestart() {
   early.hw.sample.weightX10 = 997; early.advance(50);
   assert(early.c.phase() == Phase::Finishing && !early.hw.active);
   early.advance(1000); assert(!early.c.busy() && early.hw.starts == 1);
-  Rig hit; startDispense(hit); hit.hw.sample.hit = true; hit.advance(50);
+  Rig hit; startDispense(hit); hit.hw.sample.flags |= scale_v2::Hit; hit.advance(50);
   assert(!hit.hw.active && hit.c.phase() == Phase::Finishing);
   Rig low; c = dispense(); c.slowPctX10 = 0;
   assert(low.c.execute(c) == None); low.advance(3250); assert(low.hw.active && !low.hw.high);
@@ -249,7 +266,7 @@ static void testSlowdownStops() {
   for (uint32_t after : {50u, 500u, 550u}) {
     Rig r; beginSlowdown(r);
     r.advance(after - 1);
-    if (after == 550) r.hw.sample.hit = true;
+    if (after == 550) r.hw.sample.flags |= scale_v2::Hit;
     else r.hw.sample.weightX10 = 1000;
     r.advance(1);
     assert(r.c.phase() == Phase::Finishing && !r.hw.active);
@@ -321,8 +338,8 @@ static size_t transact(Rig& r, const std::vector<uint8_t>& b, uint8_t* out, size
 static void testModbus() {
   const uint8_t known[] = {1,3,0,0,0,10}; assert(crc16(known, sizeof(known)) == 0xCDC5);
   uint8_t out[27]; Rig r;
-  auto f = frame({12, 42, 35, 10, 1});
-  assert(transact(r, f, out) == 27 && out[2] == 22 && out[4] == 0 && out[10] == 42);
+  auto f = frame({12, 1, 35, 10, 1});
+  assert(transact(r, f, out) == 27 && out[2] == 22 && out[4] == 0 && out[10] == 1);
   assert(out[16] == 2 && out[20] == 15);  // Sauce15, scale 2, channel 15.
   assert(out[24] == 1);  // Commissioned status in test fixture.
   r.advance(150); assert(r.hw.active == 15);
@@ -334,8 +351,8 @@ static void testModbus() {
   assert(transact(r, frame({2, 0}), out) == 27 && out[4] == 0 && out[8] == 0);
   Rig locked(false); assert(transact(locked, f, out) == 27 && out[6] == HardwareLocked);
   for (const auto& bad : {
-      frame({12,0,11,10,0}, 0x100, 0), frame({12,0,11,10,0}, 0x100, 12),
-      frame({12,0,11,10,0}, 0x10A, 2), frame({12,0,11,10,0}, 0xFFFF, 2),
+      frame({12,0,11,10,0}, 0x100, 0), frame({12,0,11,10,0}, 0x100, 14),
+      frame({12,0,11,10,0}, 0x10C, 2), frame({12,0,11,10,0}, 0xFFFF, 2),
       frame({12,0,11,10,0}, 0x100, 11, 1), frame({12,0,11,10,0}, 0x100, 11, 0xFFFF),
       frame({12,0}), frame({12,0,11,10}), frame({1,0,11}), frame({12})}) {
     Rig x; assert(transact(x, bad, out) == 5 && out[1] == 0x97);
@@ -352,7 +369,7 @@ static void testModbus() {
   assert(transact(x, frame({12,0,18,10,0}), out) == 27 && out[6] == BadArgs && !x.c.busy());
   assert(transact(x, frame({99,0}), out) == 27 && out[6] == InvalidCommand);
   assert(transact(x, frame({1,0}, 0x109, 2), out) == 9);
-  assert(out[3] == 2 && out[4] == 3 && out[6] == 1);  // Firmware 0x0203, enabled.
+  assert(out[3] == 3 && out[4] == 0 && out[6] == 1);  // Firmware 0x0300, enabled.
 }
 static void testReceiveAndCli() {
   RtuReceiver rx;
@@ -393,7 +410,8 @@ static void testFuzz() {
     auto b = frame({12, 0, 11, 10, 0});
     const size_t field = 2 + random() % 9;
     b[field] ^= uint8_t(1 + random() % 255); fixCrc(b);
-    // A smaller read count is legal. Force that particular mutation invalid.
+    // The extended result block permits offsets 1 and 2 and smaller counts.
+    if (field == 3) { b[field] = 13; fixCrc(b); }
     if (field == 5) { b[field] = 0; fixCrc(b); }
     processModbus(b.data(), b.size(), out, sizeof(out), enabled.c);
     assert(!enabled.c.busy() && !enabled.hw.starts && enabled.hw.high && enabled.hw.relays == 1);
@@ -495,7 +513,7 @@ static void testManualLowAfterRun() {
     r.advance(1); assert(!r.hw.high && r.hw.starts == 1);
   }
   Rig dose; startDispense(dose);
-  dose.hw.sample.hit = true; dose.advance(50);
+  dose.hw.sample.flags |= scale_v2::Hit; dose.advance(50);
   assert(!dose.hw.active && dose.hw.high);
   dose.advance(600); assert(!dose.c.busy() && !dose.hw.high && dose.hw.starts == 1);
 }
@@ -643,12 +661,195 @@ static void testUsbHelpFaultsAndInvalid() {
   assert(keptFault.find("error=3 error_name=LeakFault status=3 phase=6") != std::string::npos);
   assert(!r.hw.active && r.c.fault() == LeakFault);
 }
-int main() {
+static void testFreshSamples() {
+  for (uint32_t stopAt : {0u, 3050u, 3100u, 3250u, 3300u}) {
+    Rig r; assert(r.c.execute(dispense()) == None);
+    r.advance(stopAt);
+    r.hw.frozen = true;
+    const unsigned starts = r.hw.starts;
+    r.advance(1000);
+    assert(!r.hw.active && r.hw.starts == starts && r.c.fault() == ScaleFault);
+    assert(r.hw.cancels == 1);
+  }
+  Rig pause; beginSlowdown(pause);
+  pause.advance(500);
+  pause.hw.frozen = true;
+  pause.advance(50); assert(!pause.hw.active && pause.hw.starts == 1);
+  pause.advance(200); assert(pause.c.fault() == ScaleFault && pause.hw.starts == 1);
+  Rig late; startDispense(late);
+  late.advance(249, false); late.hw.readDelay = 4; late.c.tick();
+  assert(!late.hw.active && late.c.fault() == ScaleFault);
+  Rig counter; startDispense(counter);
+  --counter.hw.sample.number; --counter.hw.sample.number;
+  counter.advance(50); assert(counter.c.fault() == ScaleFault);
+  Rig wrap; wrap.hw.sample.number = 65500; startDispense(wrap);
+  wrap.hw.sample.dose++; wrap.advance(50); assert(wrap.c.fault() == ScaleFault);
+  Rig tare; assert(tare.c.execute(dispense()) == None);
+  tare.hw.sample.flags = 0; tare.advance(4999);
+  assert(!tare.hw.starts && tare.c.busy());
+  tare.advance(1); assert(tare.c.fault() == ScaleFault);
+  Rig unexpected; assert(unexpected.c.execute(dispense()) == None);
+  unexpected.advance(3200); unexpected.hw.sample.weightX10 = 3;
+  unexpected.advance(50); assert(unexpected.c.fault() == ScaleFault && !unexpected.hw.starts);
+  for (uint8_t bad : {scale_v2::Over, scale_v2::Under, scale_v2::Failure}) {
+    Rig r; startDispense(r); r.hw.sample.flags |= bad; r.advance(50);
+    assert(!r.hw.active && r.c.fault() == ScaleFault);
+  }
+}
+static void testTransactions() {
+  Rig r; uint8_t out[31];
+  const auto status = frame({Status,0}, 0x100, 13);
+  const auto start = frame({Trigger,1,11,1,0});
+  assert(transact(r, status, out, 31) == 31 && out[26] == 1 && !out[28]);
+  assert(transact(r, frame({Trigger,0,11,1,0}), out) == 27 && out[6] == SequenceError);
+  assert(transact(r, start, out) == 27 && out[6] == None);
+  r.advance(250); assert(r.hw.starts == 1 && !r.hw.interrupted);
+  assert(transact(r, status, out, 31) == 31 && out[26] == 2 && out[28] == 1);
+  assert(transact(r, start, out) == 27 && out[6] == SequenceError);
+  assert(transact(r, frame({Clear,0}), out) == 27 && out[6] == None);
+  assert(transact(r, start, out) == 27 && out[6] == SequenceError);
+  assert(transact(r, frame({Rinse,2,1}), out) == 27 && out[6] == None);
+  r.advance(150); assert(r.hw.interrupted && r.hw.starts == 2);
+  r.hw.high = false; Controller reboot(r.hw); reboot.begin();
+  assert(!r.hw.active && reboot.fault() == Interrupted && reboot.nextId() == 3);
+  r.hw.now += 1000; reboot.tick(); assert(!r.hw.high && !r.hw.active);
+  assert(reboot.execute(rinse()) == Interrupted);
+  assert(reboot.execute(cmd(Clear)) == None && !r.hw.interrupted);
+  assert(reboot.execute(rinse(), true) == SequenceError);
+  Rig failed; failed.hw.saveOk = false;
+  assert(failed.c.execute(trigger()) == Interrupted && !failed.hw.starts);
+  assert(failed.c.execute(cmd(Clear)) == Interrupted);
+  Fake rollover; rollover.next = 65535;
+  Controller c(rollover); c.begin(); rollover.now = 500;
+  auto op = rinse(); op.seq = 65535;
+  assert(c.execute(op, true) == None && c.nextId() == 1);
+}
+static void testLongUptimeAndFragments() {
+  for (uint32_t offset : {0u, 1u, 499u, 500u}) {
+    Rig r; r.advance(20000);
+    r.hw.now = offset; r.c.tick();
+    assert(!r.hw.high && r.c.execute(cmd(Clear)) == None);
+    assert(r.c.execute(trigger()) == None);
+  }
+  Rig r(true, UINT32_MAX - 800);
+  UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
+  feedUsb(usb, "trigger Milk1 0.1"); r.advance(kUsbLineDeadlineMs);
+  usb.service();
+  feedUsb(usb, "rinse 1\n");
+  assert(drainUsb(usb).find("cmd=invalid") != std::string::npos);
+  assert(!r.hw.starts && !r.c.busy());
+  feedUsb(usb, "rinse 1\n"); r.advance(150); assert(r.hw.active == 23);
+  r.c.linkFault(); assert(!r.hw.active && r.c.fault() == LinkFault);
+  r.advance(500); assert(!r.hw.high && r.c.fault() == LinkFault);
+}
+static void testJournal() {
+  struct Memory {
+    uint8_t data[4096];
+    int remaining = -1;
+    Memory() { memset(data, 255, sizeof(data)); }
+    uint8_t read(int addr) { return data[addr]; }
+    void update(int addr, uint8_t v) {
+      if (!remaining) return;
+      if (remaining > 0) --remaining;
+      data[addr] = v;
+    }
+  } mem;
+  OperationJournal<Memory> journal(mem);
+  uint16_t next;
+  assert(journal.restore(next) && next == 1);
+  for (uint32_t i = 0; i < 66000; ++i) {
+    const uint16_t id = i % 65535 + 1;
+    assert(journal.save(id, true));
+    if (i % 500 == 0 || i == 65535 || i == 65536) {
+      OperationJournal<Memory> reboot(mem);
+      assert(!reboot.restore(next) && next == id);
+    }
+    assert(journal.save(id, false));
+  }
+  assert(journal.restore(next) && next == 465);
+  // Cutting power before writing a pending record must never admit a start.
+  // An unchanged prior clean record is OK if the write never reached EEPROM.
+  for (int limit = 0; limit < 9; ++limit) {
+    Memory failed = mem;
+    OperationJournal<Memory> test(failed);
+    assert(test.restore(next) && next == 465);
+    failed.remaining = limit;
+    assert(!test.save(466, true));
+    if (test.restore(next)) assert(next == 465);
+  }
+  assert(journal.save(466, true));
+  // Losing power during completion leaves the dose interrupted on reboot.
+  mem.remaining = 0;
+  assert(!journal.save(466, false));
+  assert(!journal.restore(next) && next == 466);
+  mem.remaining = -1;
+  for (int limit = 0; limit < 9; ++limit) {
+    Memory failed = mem;
+    OperationJournal<Memory> test(failed);
+    assert(!test.restore(next) && next == 466);
+    failed.remaining = limit;
+    if (!test.save(467, true)) assert(!test.restore(next));
+  }
+  assert(journal.save(466, false));
+  assert(journal.restore(next) && next == 466);
+}
+// Optional long run. Advance in poll intervals so 115 days fit a host test.
+static void stressDose(Rig& r, uint32_t index) {
+  const uint8_t channel = 1 + index % 22;
+  const unsigned starts = r.hw.starts;
+  r.hw.sample = {0, 0, 0, scale_v2::Valid};
+  auto poll = [&r](int count) {
+    while (count--) { r.hw.now += 50; r.c.tick(); }
+  };
+  assert(r.c.execute(dispense(idFromChannel(channel))) == None);
+  poll(62);
+  assert(r.c.phase() == Phase::DeadTime && !r.hw.active);
+  poll(3);
+  assert(r.hw.active == channel && r.hw.high);
+  r.hw.sample.weightX10 = 500;
+  poll(1);
+  assert(!r.hw.active && r.c.phase() == Phase::DeadTime);
+  poll(10);
+  assert(!r.hw.active && !r.hw.high);
+  poll(1);
+  assert(r.hw.active == channel && !r.hw.high);
+  r.hw.sample.weightX10 = 1000;
+  poll(1);
+  assert(!r.hw.active && r.c.phase() == Phase::Finishing);
+  poll(10);
+  assert(r.c.phase() == Phase::Idle && r.c.fault() == None);
+  assert(!r.hw.active && r.hw.starts == starts + 2 && !r.hw.interrupted);
+  uint16_t regs[11];
+  r.c.result(None, 0, regs);
+  assert(regs[5] == 44 && regs[4] == 1000 && regs[8] == channel);
+}
+static void testStress() {
+  Rig r;
+  unsigned wraps = 0;
+  for (uint32_t i = 0; i < 1000000; ++i) {
+    const uint32_t before = r.hw.now;
+    stressDose(r, i);
+    r.hw.now += 5600;
+    r.c.tick();
+    assert(r.hw.now - before == 10000);
+    if (r.hw.now < before) ++wraps;
+  }
+  assert(wraps == 2 && r.hw.starts == 2000000 && r.hw.reads == 88000000);
+  assert(r.hw.cancels == 1000000 && !r.hw.interrupted);
+  for (uint32_t offset = 0; offset <= 4400; ++offset) {
+    Rig wrap(true, UINT32_MAX - 500 - offset);
+    stressDose(wrap, offset);
+  }
+  puts("PASS: 1,000,000 doses, 115.74 simulated days, two wraps and 4,401 rollover positions");
+}
+int main(int argc, char** argv) {
+  if (argc == 2 && !strcmp(argv[1], "--stress")) { testStress(); return 0; }
   testMapping(); testCommissioningAndValidation(); testInterlockAndTiming();
   testFaultsEveryPhase(); testScaleAndTare(); testDispenseAndNoRestart();
   testSlowdownStops(); testStarvationAndWrap(); testModbus(); testReceiveAndCli(); testFuzz();
   testManualStartupWindow(); testManualCommandHandoff(); testManualLowAfterRun();
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
-  puts("PASS: 19 test groups, including startup relay, USB transport and 60,000 malformed/random Modbus frames");
+  testFreshSamples(); testTransactions(); testLongUptimeAndFragments(); testJournal();
+  puts("PASS: 23 test groups, including startup relay, USB transport and 60,000 malformed/random Modbus frames");
 }

@@ -48,7 +48,10 @@ constexpr uint8_t kTareZeroSamples = 3;
 constexpr uint32_t kFinishSettleMs = 500;
 constexpr uint32_t kMaxRunMs = 600000;
 constexpr uint16_t kMaxTargetX10 = 9990;
-constexpr uint16_t kVersion = 0x0203;
+constexpr uint16_t kVersion = 0x0300;
+constexpr uint32_t kUsbLineDeadlineMs = 2000;
+constexpr uint32_t kTransmitDeadlineMs = 50;
+constexpr uint32_t kSampleDeadlineMs = 250;
 
 // Channels 1..15 are Sauce, 16..22 are Milk. Only Rinse selects channel 23.
 constexpr uint8_t kSauceIdBase = 20;  // Sauce1 = 21

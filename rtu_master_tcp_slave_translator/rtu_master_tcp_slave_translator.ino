@@ -209,6 +209,11 @@ const char* errStr(uint16_t e) {
     case AE_BAD_ARGS:    return "BAD_ARGS";
     case AE_INVALID_CMD: return "INVALID_CMD";
     case AE_ABORTED:     return "ABORTED";
+    case 9: return "LOCKED";
+    case 10: return "NOT_READY";
+    case 11: return "SEQUENCE";
+    case 12: return "LINK_FAULT";
+    case 13: return "INTERRUPTED";
     default:             return "?";
   }
 }
@@ -221,6 +226,8 @@ const char* sysStr(uint16_t s) {
     case SYS_SCALE_FAULT:    return "SCALE_FAULT";
     case SYS_TIMEOUT_FAULT:  return "TIMEOUT_FAULT";
     case SYS_ABORTED_FAULT:  return "ABORTED_FAULT";
+    case 8: return "LINK_FAULT";
+    case 9: return "INTERRUPTED";
     case SYS_OFF:            return "OFF";
     default:                 return "?";
   }
@@ -234,22 +241,28 @@ bool motorTokenToId(const String& token, uint16_t& outId) {
   
   bool allDigits = true;
   for (uint16_t i=0;i<tl.length();++i) if (!isDigit(tl[i])) { allDigits=false; break; }
-  if (allDigits && tl.length()>0) { outId = (uint16_t)tl.toInt(); return true; }
+  if (allDigits && tl.length()>0) {
+    long id = tl.toInt();
+    if (!((id >= 11 && id <= 17) || (id >= 21 && id <= 35))) return false;
+    outId = uint16_t(id);
+    return true;
+  }
 
   auto parseIdx = [&](const String& s, uint8_t &idx)->bool {
+    for (uint16_t i = 0; i < s.length(); ++i) if (!isDigit(s[i])) return false;
     long v = s.toInt(); if (v < 1 || v > 255) return false; idx = (uint8_t)v; return true;
   };
 
   uint8_t idx=0;
   if (tl.startsWith("sauce")) { if (!parseIdx(tl.substring(5), idx)) return false; if (idx<1||idx>15) return false; outId = (uint16_t)(20 + idx); return true; }
-  if (tl.startsWith("milk"))  { if (!parseIdx(tl.substring(4), idx)) return false; if (idx<1||idx>8 ) return false; outId = (uint16_t)(10 + idx); return true; }
+  if (tl.startsWith("milk"))  { if (!parseIdx(tl.substring(4), idx)) return false; if (idx<1||idx>7 ) return false; outId = (uint16_t)(10 + idx); return true; }
   if (tl.startsWith("s"))     { if (!parseIdx(tl.substring(1), idx)) return false; if (idx<1||idx>15) return false; outId = (uint16_t)(20 + idx); return true; }
-  if (tl.startsWith("m"))     { if (!parseIdx(tl.substring(1), idx)) return false; if (idx<1||idx>8 ) return false; outId = (uint16_t)(10 + idx); return true; }
+  if (tl.startsWith("m"))     { if (!parseIdx(tl.substring(1), idx)) return false; if (idx<1||idx>7 ) return false; outId = (uint16_t)(10 + idx); return true; }
 
   return false;
 }
 void idToName(uint16_t motorId, char* out, size_t cap) {
-  if (motorId >= 11 && motorId <= 18) {
+  if (motorId >= 11 && motorId <= 17) {
     snprintf(out, cap, "Milk%u", (unsigned)(motorId - 10));
   } else if (motorId >= 21 && motorId <= 35) {
     snprintf(out, cap, "Sauce%u", (unsigned)(motorId - 20));
@@ -274,26 +287,27 @@ struct DeviceDisp {
   const char* name = "DISPENSER";
   const uint8_t id = DISP_SLAVE_ID;
   PendingOp pend;
-  bool abortRequested = false;
+  uint16_t startId = 0;
+  bool uncertain = false;
 } DISP;
 
 
 static void d_logSent_STATUS() { Serial.println(F("-------------\n[sent] STATUS.")); }
 static void d_logSent_CLEAR()  { Serial.println(F("-------------\n[sent] CLEAR.")); }
 static void d_logSent_ABORT()  { Serial.println(F("-------------\n[sent] ABORT.")); }
-static void d_logSent_RINSE(float seconds) {
-  Serial.print(F("-------------\n[sent] RINSE seconds=")); Serial.print(seconds,1); Serial.println(F("."));
+static void d_logRequest_RINSE(float seconds) {
+  Serial.print(F("-------------\n[request] RINSE seconds=")); Serial.print(seconds,1); Serial.println(F("."));
 }
-static void d_logSent_TRIGGER(uint16_t motorId, float seconds, bool highSpeed) {
+static void d_logRequest_TRIGGER(uint16_t motorId, float seconds, bool highSpeed) {
   char name[16]; idToName(motorId, name, sizeof(name));
-  Serial.print(F("-------------\n[sent] TRIGGER motor=")); Serial.print(name);
+  Serial.print(F("-------------\n[request] TRIGGER motor=")); Serial.print(name);
   Serial.print(F(" seconds=")); Serial.print(seconds,1);
   Serial.print(F(" speed=")); Serial.print(highSpeed ? F("HIGH") : F("LOW"));
   Serial.println(F("."));
 }
-static void d_logSent_DISPENSE(uint16_t motorId, float target_g, float slow_g, float soft_g, uint16_t timeout_s) {
+static void d_logRequest_DISPENSE(uint16_t motorId, float target_g, float slow_g, float soft_g, uint16_t timeout_s) {
   char name[16]; idToName(motorId, name, sizeof(name));
-  Serial.print(F("-------------\n[sent] DISPENSE motor=")); Serial.print(name);
+  Serial.print(F("-------------\n[request] DISPENSE motor=")); Serial.print(name);
   Serial.print(F(" target_g=")); Serial.print(target_g,1);
   Serial.print(F(" slowPct=")); Serial.print(slow_g,1);
   Serial.print(F(" viscousPct=")); Serial.print(soft_g,1);
@@ -320,45 +334,88 @@ bool d_api_status_logged(uint16_t* outRegs, uint32_t timeoutMs=2000) {
 bool d_api_clear(uint16_t* outRegs, uint32_t timeoutMs=2000) {
   uint16_t W[2] = { D_OP_CLEAR, 0 };
   d_logSent_CLEAR();
-  return mbReadWriteMultiple(DISP.id, REG_RES_BASE, RES_QTY, REG_CMD_BASE, W, 2, outRegs, RES_QTY, timeoutMs);
+  const bool ok = mbReadWriteMultiple(DISP.id, REG_RES_BASE, RES_QTY, REG_CMD_BASE, W, 2, outRegs, RES_QTY, timeoutMs);
+  if (ok && outRegs[0] == RC_OK && outRegs[2] == SYS_IDLE) DISP.uncertain = false;
+  return ok;
 }
 bool d_api_abort(uint16_t* outRegs, uint32_t timeoutMs=800) {
   uint16_t W[2] = { D_OP_ABORT, 0 };
   d_logSent_ABORT();
   return mbReadWriteMultiple(DISP.id, REG_RES_BASE, RES_QTY, REG_CMD_BASE, W, 2, outRegs, RES_QTY, timeoutMs);
 }
+// Controller 3 extends the dispenser result only. The cleaner remains at 11.
+bool d_snapshot(uint16_t* regs) {
+  uint16_t query[2] = {D_OP_STATUS, 0};
+  return mbReadWriteMultiple(DISP.id, REG_RES_BASE, 13, REG_CMD_BASE, query, 2,
+                             regs, 13, 600, false) && regs[3] == 0 && regs[9] == 0x0300 && regs[11];
+}
+
+void d_uncertain() {
+  DISP.uncertain = true;
+  Serial.println(F("[dispenser] Outcome unknown. Check delivery before d.clear. No retry."));
+}
+
+bool d_submit(uint16_t* words, uint16_t count, uint16_t* result) {
+  if (DISP.uncertain) { d_uncertain(); return false; }
+  uint16_t snapshot[13] = {};
+  if (!d_snapshot(snapshot)) {
+    Serial.println(F("[dispenser] No compatible v3 status. Start not sent."));
+    return false;
+  }
+  if (snapshot[2] != SYS_IDLE) {
+    d_printResultBrief(snapshot);
+    return false;
+  }
+  DISP.startId = words[1] = snapshot[11];
+  if (!mbReadWriteMultiple(DISP.id, REG_RES_BASE, 13, REG_CMD_BASE, words, count,
+                           snapshot, 13, 2000) || snapshot[3] != DISP.startId ||
+      snapshot[9] != 0x0300 ||
+      (snapshot[0] == RC_OK && (snapshot[12] != DISP.startId || snapshot[2] != SYS_ACTIVE))) {
+    d_uncertain();
+    return false;
+  }
+  memcpy(result, snapshot, RES_QTY * sizeof(uint16_t));
+  return true;
+}
+
+// Arduino String.toFloat accepts a valid prefix and turns bad text into zero.
+// Reject malformed fields before a start can reach the bus.
+static bool d_decimal(const String& s, float& value) {
+  if (!s.length()) return false;
+  bool dot = false;
+  for (uint16_t i = 0; i < s.length(); ++i) {
+    if (isDigit(s[i])) continue;
+    if (s[i] != '.' || dot || i == 0 || i + 1 == s.length()) return false;
+    dot = true;
+  }
+  value = s.toFloat();
+  return isfinite(value);
+}
+
 bool d_api_rinse(float seconds, uint16_t* outRegs) {
+  if (!isfinite(seconds) || seconds < 0.1f || seconds > 600) return false;
   uint16_t seconds_x10 = (uint16_t)(seconds*10.0f + 0.5f);
   uint16_t W[3] = { D_OP_RINSE, 0, seconds_x10 };
-  d_logSent_RINSE(seconds);
-  return mbReadWriteMultiple(DISP.id, REG_RES_BASE, RES_QTY, REG_CMD_BASE, W, 3, outRegs, RES_QTY, 2000);
+  d_logRequest_RINSE(seconds);
+  return d_submit(W, 3, outRegs);
 }
 bool d_api_trigger(uint16_t motorId, float seconds, bool highSpeed, uint16_t* outRegs) {
+  if (!isfinite(seconds) || seconds < 0.1f || seconds > 600) return false;
   uint16_t seconds_x10 = (uint16_t)(seconds*10.0f + 0.5f);
   uint16_t flags = highSpeed ? 0x0001 : 0x0000;
   uint16_t W[5] = { D_OP_TRIGGER, 0, motorId, seconds_x10, flags };
-  d_logSent_TRIGGER(motorId, seconds, highSpeed);
-  return mbReadWriteMultiple(DISP.id, REG_RES_BASE, RES_QTY, REG_CMD_BASE, W, 5, outRegs, RES_QTY, 2000);
+  d_logRequest_TRIGGER(motorId, seconds, highSpeed);
+  return d_submit(W, 5, outRegs);
 }
 bool d_api_dispense(uint16_t motorId, float target_g, float slow_g, float soft_g, uint16_t timeout_s, uint16_t* outRegs) {
+  if (!isfinite(target_g) || target_g < 0.1f || target_g > 999 ||
+      !isfinite(slow_g) || slow_g < 0 || slow_g > 100 ||
+      !isfinite(soft_g) || soft_g < 0 || soft_g > 100 || !timeout_s || timeout_s > 600)
+    return false;
   auto to_x10 = [](float f)->uint16_t { long v = (long)(f*10.0f + 0.5f); if (v<0) v=0; if (v>65535) v=65535; return (uint16_t)v; };
   uint16_t W[7] = { D_OP_DISPENSE, 0, motorId, to_x10(target_g), to_x10(slow_g), to_x10(soft_g), timeout_s };
-  d_logSent_DISPENSE(motorId, target_g, slow_g, soft_g, timeout_s);
-  return mbReadWriteMultiple(DISP.id, REG_RES_BASE, RES_QTY, REG_CMD_BASE, W, 7, outRegs, RES_QTY, 2000);
-}
-
-
-static bool d_salvage_accept(uint16_t* outRegs, uint8_t kindLabel){
-  uint16_t S[RES_QTY]={0};
-  bool ok = d_api_status(S,600);
-  if (ok && S[2]==SYS_ACTIVE){
-    memcpy(outRegs, S, RES_QTY*sizeof(uint16_t));
-    const char* tag = (kindLabel==D_PK_RINSE)?"rinse":(kindLabel==D_PK_TRIGGER)?"trigger":"dispense";
-    Serial.print(F("[salvage] reply CRC/timeout, but live STATUS=ACTIVE; proceeding ("));
-    Serial.print(tag); Serial.println(F(")."));
-    return true;
-  }
-  return false;
+  d_logRequest_DISPENSE(motorId, target_g, slow_g, soft_g, timeout_s);
+  return d_submit(W, 7, outRegs);
 }
 
 
@@ -366,60 +423,18 @@ const char* d_pendingLabel(uint8_t k){ return (k==D_PK_RINSE)?"rinse":(k==D_PK_T
 void d_armPending(uint8_t k, uint32_t extraMs){ DISP.pend.kind=k; DISP.pend.printedTimeout=false; DISP.pend.nextPollDue=millis()+STATUS_POLL_MS; DISP.pend.deadline=millis()+extraMs; DISP.pend.active=true; }
 void d_clearPending(){ DISP.pend.kind=D_PK_NONE; DISP.pend.deadline=0; DISP.pend.nextPollDue=0; DISP.pend.printedTimeout=false; DISP.pend.active=false; }
 
-bool d_pollStatusOnce(uint16_t* R) {
-  uint16_t W[2] = { D_OP_STATUS, 0 };
-  return mbReadWriteMultiple(DISP.id, REG_RES_BASE, RES_QTY, REG_CMD_BASE, W, 2, R, RES_QTY, 600, false);
-}
-
-
-bool d_status(bool forcePrint=false){
-  uint16_t r[RES_QTY];
-  if (d_api_status(r, 1000)){
-    if (forcePrint){
-      Serial.print(F("[DISPENSER] STATUS sys=")); Serial.print(sysStr(r[2]));
-      if (r[1]) { Serial.print(F(" | err=")); Serial.print(errStr(r[1])); }
-      if (r[4]) { Serial.print(F(" | weight_g=")); Serial.print(r[4]/10.0f,1); }
-      Serial.println();
-    } else {
-      
-      if (DISP.pend.active && r[2] != SYS_ACTIVE){
-        if (r[2]==SYS_IDLE) {
-          Serial.print('['); Serial.print(d_pendingLabel(DISP.pend.kind)); Serial.println(F("] done."));
-        } else {
-          Serial.print('['); Serial.print(d_pendingLabel(DISP.pend.kind)); Serial.print(F("] ended: "));
-          Serial.println(sysStr(r[2]));
-        }
-        d_clearPending();
-      }
-    }
-    return true;
-  }
-  if (forcePrint) Serial.println(F("[DISPENSER] STATUS -> NO REPLY"));
-  return false;
-}
-
 void d_servicePending(){
   if (!DISP.pend.active) return;
   uint32_t now = millis();
 
-  if (DISP.abortRequested){
-    uint16_t R[RES_QTY]={0};
-    bool ok = d_api_abort(R,800);
-    DISP.abortRequested = false;
-    if (ok) {
-      d_printResultBrief(R);
-      DISP.pend.nextPollDue = now + 100;
-    } else {
-      Serial.println(F("[abort] NO RESPONSE / CRC/timeout"));
-    }
-    return;
-  }
-
   if ((long)(now - DISP.pend.nextPollDue) < 0) return;
 
-  uint16_t R[RES_QTY]={0};
-  bool ok = d_pollStatusOnce(R);
-  if (!ok){ DISP.pend.nextPollDue = millis()+STATUS_POLL_MS; return; }
+  uint16_t R[13] = {};
+  if (!d_snapshot(R) || R[12] != DISP.startId) {
+    d_clearPending();
+    d_uncertain();
+    return;
+  }
 
   if (R[2] != SYS_ACTIVE){
     if (R[2]==SYS_IDLE) {
@@ -650,8 +665,16 @@ void loop() {
   c_servicePending();
 
   
+  static uint32_t lineStart = 0;
+  static bool discarded = false;
+  if (inLine.length() && millis() - lineStart >= 2000) discarded = true;
   while (Serial.available()) {
     char c = (char)Serial.read();
+    if (inLine.length() && millis() - lineStart >= 2000) discarded = true;
+    if (discarded) {
+      if (c == '\n') { discarded = false; inLine = ""; }
+      continue;
+    }
     if (c=='\r') continue;
     if (c=='\n') {
       inLine.trim();
@@ -668,12 +691,14 @@ void loop() {
       }
       else if (low == "d.clear") {
         uint16_t R[RES_QTY]={0};
-        if (d_api_clear(R)) d_printResultBrief(R);
+        if (d_api_clear(R)) {
+          d_printResultBrief(R);
+          if (R[0] == RC_OK && R[2] == SYS_IDLE) d_clearPending();
+        }
         else Serial.println(F("[clear] NO RESPONSE / CRC/timeout"));
       }
       else if (low == "d.abort") {
         uint16_t R[RES_QTY]={0};
-        if (DISP.pend.active) DISP.abortRequested=true;
         if (d_api_abort(R,800)) d_printResultBrief(R);
         else Serial.println(F("[abort] NO RESPONSE / CRC/timeout"));
       }
@@ -681,14 +706,11 @@ void loop() {
         if (DISP.pend.active) { Serial.println(F("[busy] operation in progress; type 'd.abort' or 'd.status'.")); }
         else {
           String s = cmd.substring(8); s.trim();
-          float secs = s.toFloat();
+          float secs;
+          if (!d_decimal(s, secs)) { Serial.println(F("[err] invalid duration")); goto _after_cli; }
           uint16_t R[RES_QTY]={0};
           bool ok = d_api_rinse(secs, R);
-          if (!ok) {
-            
-            if (d_salvage_accept(R, D_PK_RINSE)) ok = true;
-          }
-          if (!ok) Serial.println(F("[rinse] NO RESPONSE / CRC/timeout"));
+          if (!ok) Serial.println(F("[rinse] no confirmed start"));
           else {
             d_printResultBrief(R);
             if (R[0]==RC_OK && R[2]==SYS_ACTIVE) {
@@ -722,14 +744,12 @@ void loop() {
 
             uint16_t motorId;
             if (!motorTokenToId(tok, motorId)) { Serial.println(F("[err] unknown motor token")); goto _after_cli; }
-            float secs = ssec.toFloat();
+            float secs;
+            if (!d_decimal(ssec, secs)) { Serial.println(F("[err] invalid duration")); goto _after_cli; }
 
             uint16_t R[RES_QTY]={0};
             bool ok = d_api_trigger(motorId, secs, highSpeed, R);
-            if (!ok) {
-              if (d_salvage_accept(R, D_PK_TRIGGER)) ok = true;
-            }
-            if (!ok) Serial.println(F("[trigger] NO RESPONSE / CRC/timeout"));
+            if (!ok) Serial.println(F("[trigger] no confirmed start"));
             else {
               d_printResultBrief(R);
               if (R[0]==RC_OK && R[2]==SYS_ACTIVE) {
@@ -752,20 +772,29 @@ void loop() {
             Serial.println(F("Use: d.dispense <motorId|name> <target_g> <slowPct0-100> <viscousPct0-100> <timeout_s>"));
           } else {
             String tok      = rest.substring(0, sp1); tok.trim();
-            float target_g  = rest.substring(sp1+1, sp2).toFloat();
-            float slow_g    = rest.substring(sp2+1, sp3).toFloat();
-            float soft_g    = rest.substring(sp3+1, sp4).toFloat();
-            uint16_t tout_s = (uint16_t)rest.substring(sp4+1).toInt();
+            float target_g, slow_g, soft_g;
+            if (!d_decimal(rest.substring(sp1+1, sp2), target_g) ||
+                !d_decimal(rest.substring(sp2+1, sp3), slow_g) ||
+                !d_decimal(rest.substring(sp3+1, sp4), soft_g)) {
+              Serial.println(F("[err] invalid target or percentage"));
+              goto _after_cli;
+            }
+            const String timeout = rest.substring(sp4+1);
+            const long seconds = timeout.toInt();
+            bool digits = true;
+            for (uint16_t i = 0; i < timeout.length(); ++i) if (!isDigit(timeout[i])) digits = false;
+            if (!digits || seconds < 1 || seconds > 600) {
+              Serial.println(F("[err] timeout must be 1..600 seconds"));
+              goto _after_cli;
+            }
+            uint16_t tout_s = uint16_t(seconds);
 
             uint16_t motorId;
             if (!motorTokenToId(tok, motorId)) { Serial.println(F("[err] unknown motor token")); goto _after_cli; }
 
             uint16_t R[RES_QTY]={0};
             bool ok = d_api_dispense(motorId, target_g, slow_g, soft_g, tout_s, R);
-            if (!ok) {
-              if (d_salvage_accept(R, D_PK_DISPENSE)) ok = true;
-            }
-            if (!ok) Serial.println(F("[dispense] NO RESPONSE / CRC/timeout"));
+            if (!ok) Serial.println(F("[dispense] no confirmed start"));
             else {
               d_printResultBrief(R);
               if (R[0]==RC_OK && R[2]==SYS_ACTIVE) {
@@ -873,7 +902,8 @@ _after_cli:
       c_servicePending();
 
     } else {
-      if (inLine.length() < 160) inLine += c;
+      if (!inLine.length()) lineStart = millis();
+      if (c < 32 || c > 126 || inLine.length() >= 160 || !inLine.concat(c)) discarded = true;
     }
   }
 

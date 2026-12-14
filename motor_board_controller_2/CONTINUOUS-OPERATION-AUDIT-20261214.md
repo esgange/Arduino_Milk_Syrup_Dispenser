@@ -1,5 +1,8 @@
 # Continuous operation audit · Mega and Nano Every
 
+> **Historical findings.** See the [Mega 0x0300 upgrade and recovery notes](RELIABILITY.md)
+> for implemented fixes, compatibility changes and remaining hardware checks.
+
 **Hold unattended dispensing.** A stale weight can keep a dose running, and
 a timed command can start after a long communications delay. Both problems
 can occur on day one. The normal motor timers passed rollover testing.
@@ -13,7 +16,7 @@ No port was opened, board flashed or real motor energized.
 **Follow-up in [Mega 0x0203](AUDIT.md#manual-speed-and-log-volume).**
 An accepted trigger or rinse now times out if it cannot start within 1 s.
 The results below describe the earlier build. The stale scale and other
-unresolved findings still apply.
+findings were still open at 0x0203.
 
 ## Fix before unattended use
 
@@ -23,10 +26,10 @@ The [scale compatibility tests](SCALE-COMPATIBILITY-20261214.md) showed a
 motor starting 3.25 s into an unfinished tare and restarting LOW on a cached
 reading. The Mega checks that the scale answers, but a new reply can contain
 the same old sample. Startup tare, local tare and calibration can wait
-indefinitely for [HX711 data](../dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L215-L249).
+indefinitely for [HX711 data](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L215-L249).
 The separate timeout helper above that loop is unused by these operations.
 
-In simulation, the [scale filter](../dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L773-L823)
+In simulation, the [scale filter](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L773-L823)
 reported 999.0 g for both 999.0 g and 1,100.0 g. Only the local display knew
 the second was over range. With a 999.0 g target, the Mega stopped the motor
 and then reported normal completion at 999.0 g. A negative test reading of
@@ -44,18 +47,18 @@ for every recipe.
 
 ### 2. Expire old motor commands
 
-The [Mega loop](motor_board_controller_2.ino#L127-L144) services fault and
+The [Mega loop](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/motor_board_controller_2.ino#L127-L144) services fault and
 deadline checks while an RTU frame is pending. New output transitions can
-wait indefinitely because [timed-run deadlines](Controller.cpp#L108-L124)
+wait indefinitely because [timed-run deadlines](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/Controller.cpp#L108-L124)
 start only in `Running`. Dispense has an overall deadline from acceptance.
 
 | Offline test | Observed behavior |
 | --- | --- |
 | Accept a 0.1 s trigger or rinse over USB, then feed one zero byte per millisecond to the simulated RTU port for 60 s with no frame gap and no intervening commands | The first output turned on 60.053 s after acceptance. It then ran for 0.1 s. |
 | Same input load, but already running | The timed output stopped on schedule. |
-| Poll status while the delayed start is pending | [Command handling](Controller.cpp#L52-L62) can advance the pending start by calling a full tick. |
-| Leave a USB trigger line without its terminator for 60 s | The [line receiver](Protocol.cpp#L90-L99) still accepted the late newline and started the operation. |
-| Repeat an identical Modbus timed command after it finished, with the same sequence | Two output starts. The [sequence is echoed](Protocol.cpp#L68-L80) without duplicate suppression. |
+| Poll status while the delayed start is pending | [Command handling](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/Controller.cpp#L52-L62) can advance the pending start by calling a full tick. |
+| Leave a USB trigger line without its terminator for 60 s | The [line receiver](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/Protocol.cpp#L90-L99) still accepted the late newline and started the operation. |
+| Repeat an identical Modbus timed command after it finished, with the same sequence | Two output starts. The [sequence is echoed](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/Protocol.cpp#L68-L80) without duplicate suppression. |
 
 Add an acceptance-to-start deadline enforced even during restricted ticks
 and before processing status. Expire partial USB lines and discard the
@@ -65,23 +68,23 @@ the master and reconcile uncertain completions before retrying.
 
 ### 3. Bound communication failures and plan for resets
 
-- **Scale receive buffer.** The [scale callback](../dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L584-L603)
+- **Scale receive buffer.** The [scale callback](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L584-L603)
   accepts a target with trailing data and leaves the extra byte unread.
   The [Arduino megaAVR 1.8.8 Wire implementation](https://github.com/arduino/ArduinoCore-megaavr/blob/1.8.8/libraries/Wire/src/Wire.cpp#L272-L291)
   then skips receive callbacks. In a host test with these routines, the next
   ten correctly sized writes went unprocessed. The current Mega sends exactly
   three bytes. Validate length and drain the whole transaction on every path.
-- **Missed read deadline.** The [poll timer](Controller.cpp#L141-L160)
+- **Missed read deadline.** The [poll timer](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/Controller.cpp#L141-L160)
   was enforced at 250 ms without service. A read begun at 249 ms that took
   4 ms succeeded at 253 ms because the controller updated the timestamp before
   the second check. Compare completion against the previous timestamp first.
 - **RS-485 transmission.** With the transmit-complete bit held low in
-  simulation, the [transmit path](motor_board_controller_2.ino#L127-L136)
+  simulation, the [transmit path](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/motor_board_controller_2.ino#L127-L136)
   still serviced local stop deadlines but left USB abort unread at 60 s.
   Add a transmit deadline, release the bus and enter a fault on expiry.
   The fault was injected. Its frequency on hardware is unknown.
 - **Stalls and power loss.** Neither sketch configures a watchdog. A stalled
-  Mega loop cannot service its software timeout. [Controller startup](Controller.cpp#L4-L11)
+  Mega loop cannot service its software timeout. [Controller startup](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/Controller.cpp#L4-L11)
   initializes outputs off and forgets the interrupted dose and previous
   fault. A reboot cannot confirm delivery. Verify independent output shutdown
   during a stall or reset, record reset cause, and require reconciliation
@@ -97,8 +100,8 @@ Two long-lived timestamps need changes.
 
 | Finding | Impact | Correction |
 | --- | --- | --- |
-| [Scale buzzer](../dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L937-L941) retains the expired deadline and tests a signed 32-bit difference | After 24.86 days without a new buzzer deadline the output can turn HIGH again for up to another 24.86 days. A deadline that lands exactly on zero suppresses the beep. | Use an active flag, measure unsigned elapsed time from the beep start and clear the flag at 50 ms. |
-| [Mega healthy-input timer](Controller.cpp#L21-L32) continues to age after qualification | After 49.71 days of uninterrupted healthy inputs, new starts and clear can report `NotReady` for 500 ms. The [checks](Controller.cpp#L63-L79) do not interrupt an existing run. | Remember that the healthy interval completed. Reset qualification only at boot or when an input becomes unhealthy. |
+| [Scale buzzer](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L937-L941) retains the expired deadline and tests a signed 32-bit difference | After 24.86 days without a new buzzer deadline the output can turn HIGH again for up to another 24.86 days. A deadline that lands exactly on zero suppresses the beep. | Use an active flag, measure unsigned elapsed time from the beep start and clear the flag at 50 ms. |
+| [Mega healthy-input timer](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/Controller.cpp#L21-L32) continues to age after qualification | After 49.71 days of uninterrupted healthy inputs, new starts and clear can report `NotReady` for 500 ms. The [checks](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/Controller.cpp#L63-L79) do not interrupt an existing run. | Remember that the healthy interval completed. Reset qualification only at boot or when an input becomes unhealthy. |
 
 The largest slowdown numerator is 9,990,500 and the maximum run limit
 is 600,000 ms. Both use 32-bit arithmetic. Even 32 full-scale
@@ -115,9 +118,9 @@ growing total was found in these paths.
 | Nano Every, megaAVR 1.8.8 | 13,022 B | 746 / 6,144 B | 5,398 B |
 
 No per-dose dynamic allocation was found in either sketch. Scale EEPROM writes
-occur on calibration save. The Mega checks its fixed [RTU and USB input buffers](Protocol.h#L12-L40).
+occur on calibration save. The Mega checks its fixed [RTU and USB input buffers](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/Protocol.h#L12-L40).
 A conservative combination of the longest response fields and help occupies
-579 bytes plus a terminator in the [640-byte output buffer](UsbConsole.h#L19-L24).
+579 bytes plus a terminator in the [640-byte output buffer](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/motor_board_controller_2/UsbConsole.h#L19-L24).
 Serial receive capacity is separate. The [AVR serial driver](https://github.com/arduino/ArduinoCore-avr/blob/1.8.6/cores/arduino/HardwareSerial_private.h#L99-L118)
 can drop bytes when its ring buffer fills. Static memory figures do not
 measure peak stack use or prove sustained serial throughput.
@@ -150,7 +153,7 @@ keep the original controller and scale state across the time jump.
 After fixes, repeat these fault cases with motor power isolated and capture
 the output pins. Verify startup, reset, brownout and disconnected sensor
 behavior. Measure worst-case stack headroom, serial backlog, scale update
-intervals and shutdown latency. Capture the [scale clock pulses](../dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L168-L190)
+intervals and shutdown latency. Capture the [scale clock pulses](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/blob/9e88fa5d921b333854471683c2267d853300d284/dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino#L168-L190)
 under peak I²C load and compare them with the HX711 timing limits.
 Use an attended soak at the expected peak
 duty and longest idle period to check drift, actual delivered mass, overrun

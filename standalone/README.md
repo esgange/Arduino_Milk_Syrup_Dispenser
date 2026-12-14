@@ -5,11 +5,16 @@ Arduino IDE, or copy the entire file into a new sketch. This is a complete raw
 `.ino`; it does not need companion headers or C++ files. Keep it separate from
 the modular sketch so definitions are not compiled twice.
 
-This 2026-12-14 export (`0x0203`) assigns channels 1–15 to Sauce1–15, channels 16–22 to
+Read the [upgrade checklist](../motor_board_controller_2/RELIABILITY.md).
+The matching scales and a transaction-aware Modbus master are required for
+their respective functions. Regenerate the export from the repository root
+with `python3 tools/export_firmware.py --scales` to prepare both scale folders too.
+
+This 2026-12-14 export (`0x0300`) assigns channels 1–15 to Sauce1–15, channels 16–22 to
 Milk1–7, and channel 23 to the rinser. It embeds the `BoardConfig`, `Controller`, `Protocol`,
-`UsbConsole`, and Mega sketch sources. Motor commands are enabled with
+`ScaleProtocol`, `OperationJournal`, `UsbConsole` and Mega sketch sources. Motor commands are enabled with
 `kHardwareCommissioned = true`. Physical fault shutdowns, timeouts, abort, relay
-delays, the one-actuator restriction, and Modbus compatibility remain active.
+delays, the one-actuator restriction, and Modbus fault reporting remain active.
 On a healthy startup D23 selects HIGH from 0.5 s until 20 s or the first
 command or fault. The Mega leaves motor and rinser outputs off. A manual
 button can run a motor independently, even during abort. Read the
@@ -23,11 +28,11 @@ stops for 500 ms before the relay selects LOW and remains off for another
 
 Disconnect external motor power before uploading. Select Arduino Mega or Mega
 2560 / ATmega2560, using Arduino AVR Boards 1.8.6. The standalone sketch compiled
-with 16,276 bytes of flash and 2,878 bytes of static RAM. This build has not
+with 19,028 bytes of flash and 2,971 bytes of static RAM. This build has not
 been uploaded to the Mega.
 
-After a successful manual upload, open Serial Monitor at 115200 baud / New Line,
-startup prints the same command guide as `help`, followed by boot status. Wait
+After a successful manual upload, open Serial Monitor at 115200 baud / New Line.
+Startup prints MCUSR, the same command guide as `help` and boot status. Wait
 about three seconds and send `status`. Expect `usb=2 commissioned=1`. If you missed
 startup output, send `help` to show the guide again. Both commands end startup HIGH.
 `commissioned=0` or `Hardware lock: ON` means the earlier disabled firmware is

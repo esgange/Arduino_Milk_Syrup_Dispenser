@@ -11,9 +11,11 @@ but the ingredient names differ from channel 15 onward. Its revision is unknown.
 
 ## Status and motor enable
 
-Before unattended use, review the [continuous operation audit](CONTINUOUS-OPERATION-AUDIT-20261214.md).
-Firmware `0x0203` bounds delayed timed starts. Stale scale readings and two
-rollover issues reproduced in simulation remain open.
+**Version 0x0300 requires a coordinated upgrade.** See the
+[release notes and recovery procedure](RELIABILITY.md) before using this
+build. They cover the new scale protocol, transaction IDs, watchdogs,
+reset handling and the remaining hardware checks from the
+[continuous operation audit](CONTINUOUS-OPERATION-AUDIT-20261214.md).
 
 `BoardConfig.h` now sets `kHardwareCommissioned = true`, at the user's request for a motor-enabled build. Dispense, trigger, and rinse are available over Modbus and USB, subject to normal argument validation, healthy inputs, fault latches, and the single-actuator interlock. This flag is software permission, **not proof of electrical qualification**.
 
@@ -60,7 +62,7 @@ All 23 Mega load outputs stay off throughout this window. The first parsed
 USB command (including `help`, `list` or `status`) or Modbus command delivered
 to this controller ends the window, even if rejected as not ready. Boot help,
 incomplete lines, bad CRCs and other slave addresses do not count. A fault
-also ends the window. A locked build never enters it. Only a reset can open
+also ends the window. A locked build never enters it. Only a clean reset can open
 a new window, including a reset caused by opening USB. Idle time, `clear`
 and timer rollover cannot reopen it.
 
@@ -84,17 +86,17 @@ and independent shutdown with the actual wiring before powered tests.
 - At startup of an operation the controller holds the motor OFF for 100 ms, selects the supply and waits 50 ms for the relay before starting the motor. The HIGH to LOW transition during dispensing uses a longer rest as described below. These bench timings still need physical verification.
 - `kHighRailRelayLevel = true` retains the old assumption that D23 HIGH selects raw 24 V. Confirm contact polarity on the physical relay before enabling outputs; change this setting if needed. LOW is the existing LM2596 rail, intended approximately 7.5–12 V, with no hardware adjustment made here.
 - Trigger defaults to LOW. `speed` selects HIGH. Rinse selects HIGH. A trigger or rinse that has not started within 1 s of acceptance latches Timeout (5), even during serial traffic. The requested 0.1–600.0 s duration counts actual output-on time after relay settling.
-- Dispense tares/arms the selected scale while all motors are OFF. It waits at least 3 s, then requires three near-zero readings (within 0.2 g and below the stop threshold). No valid tare by 5 s faults. This reduces the old tare race but **is not a freshness/ready handshake**.
+- Dispense tares/arms the selected scale while all motors are OFF. After at least 3 s it requires three distinct, healthy post-tare samples within 0.2 g of zero and below the stop threshold for the current dose ID. No valid tare by 5 s faults. Both motor starts require a new sample after relay settling.
 - Dispense starts HIGH unless the slowdown threshold rounds to zero, including `slowPct=0`, which starts LOW. Targets must be positive and at most 999.0 g.
 - At `target * slowPct / 100`, a running HIGH motor turns OFF for **500 ms** before the relay selects LOW. The motor stays OFF for another 50 ms while the relay settles, so the earliest LOW restart is 550 ms after stopping. Scale polling, fault checks, abort and the original timeout remain active. Reaching the cutoff or receiving a scale hit during either wait cancels the restart and enters finishing.
 - `softPct` keeps the legacy *implemented* viscosity curve: early offset = `max(0, 0.25 - 0.005 * softPct)` grams, rounded to 0.1 g (0–0.3 g). The old README's “1.5 g” statement was incorrect. A target/soft threshold or scale hit stops the output; after 500 ms settling the operation completes, even if final weight is slightly below target. There is **no automatic top-up**. Recalibrate recipes and check reported final weight.
 - Dispense timeout is strict: 1–600 integer seconds from command acceptance, including tare and relay delays. Use more than about 3.3 s to allow a normal start. Timeout stops and latches; the old 3-second extra-dose retry is removed.
-- I2C uses 100 kHz, with Wire timeout/reset enabled (5 ms per timed wait). Reads are scheduled every 50 ms. Short/invalid/failed reads stop immediately on return. No read for 250 ms after tare stops dispensing, including when serial traffic starves polling. This detects missing reads, **not frozen values returned by a responsive scale**.
-- USB output and RS-485 transmission are serviced without long blocking prints/flushes. Fault/deadline checks continue while transmitting. No watchdog, independent safety relay, current measurement, or hardware emergency-stop is created by firmware.
+- I2C uses 100 kHz, with Wire timeout/reset enabled (5 ms per timed wait). Reads are scheduled every 50 ms. Short/invalid/failed reads stop immediately on return. No read for 250 ms after tare stops dispensing, including when serial traffic starves polling. A repeated sample counter also trips ScaleFault after 250 ms, even if I²C still responds. Replies that finish after the deadline cannot refresh it.
+- USB output and RS-485 transmission are serviced without long blocking prints/flushes. Fault/deadline checks continue while transmitting. Both boards use watchdogs. Independent output shutdown and current monitoring require hardware.
 
 ## Commands and compatibility
 
-Local USB serial: **115200 baud**. Startup prints the same command guide as `help`,
+Local USB serial: **115200 baud**. Startup prints the available reset flags, then the same command guide as `help`,
 followed by a `kind=boot` status line. This is USB debug output only; it does not
 execute commands or write text to the Modbus UART. Commands end in CR or LF:
 
@@ -118,7 +120,7 @@ Numeric input is strict: at most one decimal place for weights, percentages, dur
 
 ### Modbus RTU
 
-Slave 1, Serial1, **19200 8N1**, function **0x17** only. Broadcast writes are ignored. Every request must write the **entire command starting at 0x0000**, and read 1–11 registers wholly inside `0x0100..0x010A`. Invalid lengths/counts/ranges are checked before execution. The normal reference-master request reads all 11 registers. Exceptions: 1=unsupported function, 2=address, 3=quantity/format; bad CRC is silently discarded.
+Slave 1, Serial1, **19200 8N1**, function **0x17** only. Broadcast writes are ignored. Every request must write the **entire command starting at 0x0000**, and read 1–13 registers wholly inside `0x0100..0x010C`. Invalid lengths/counts/ranges are checked before execution. Start and reconciliation requests read all 13 registers. The original 11 remain in place. Exceptions: 1=unsupported function, 2=address, 3=quantity/format; bad CRC is silently discarded.
 
 | Opcode | Complete command register values | Quantity |
 | --- | --- | --- |
@@ -135,27 +137,35 @@ Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 | --- | --- |
 | 0x0100 | Result: 0=OK, 1=FAIL |
 | 0x0101 | Command error. STATUS and ABORT report the latched fault |
-| 0x0102 | System: 0=idle, 1=active, 2=motor fault, 3=leak fault, 4=scale fault, 5=timeout, 6=aborted |
+| 0x0102 | System: 0=idle, 1=active, 2=motor fault, 3=leak fault, 4=scale fault, 5=timeout, 6=aborted, 8=serial fault, 9=interrupted |
 | 0x0103 | Sequence echo |
 | 0x0104 | Last weight, g ×10 |
 | 0x0105 | Elapsed time from operation acceptance, seconds ×10; frozen on stop |
 | 0x0106 | Last selected scale: 0=none/rinse, 1=Milk, 2=Sauce |
 | 0x0107 | Phase: 0=idle, 1=taring, 2=dead time, 3=relay settling, 4=running, 5=finishing, 6=fault |
 | 0x0108 | Last selected physical channel: 1–22=motor, 23=rinser, 0=none |
-| 0x0109 | Firmware version 0x0203 |
+| 0x0109 | Firmware version 0x0300 |
 | 0x010A | Actuation-enable flag (USB field `commissioned`): 0=locked, 1=enabled; not electrical certification |
+| 0x010B | Next valid start ID (1–65535) |
+| 0x010C | Latest Modbus start ID, zero after boot, clear or a USB start |
 
-Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, **9=HardwareLocked, 10=NotReady**.
+Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, 9=HardwareLocked, 10=NotReady, 11=SequenceError, 12=LinkFault, 13=Interrupted.
 
 Starting with `0x0202`, ABORT immediately returns the resulting fault on both USB and Modbus. Normally the result is 1, error 8, system status 6 and phase 6. USB uses `ack=state` to confirm the stop. A previously latched fault retains its own error and status. Firmware `0x0201` returned result 0 and error 0 for the stop itself.
 
-The Mega accepts Sauce1–15 and Milk1–7. It rejects Milk8 (ID 18) with BadArgs. The reference master still accepts that name and may display errors 9/10 without a friendly label. Its sequence is always zero: sequence values are echoed, **not deduplicated**, to preserve compatibility. Never blindly resend a timed-out start request; query status/weight and reconcile first. This protocol does not provide exactly-once dosing.
+Read STATUS, check version 0x0300 and IDLE, then submit exactly one start
+with the value from 0x010B as its sequence. The controller advances the ID
+before starting. Sequence zero, duplicates and out-of-order starts fail.
+Non-start commands continue to echo the supplied sequence. Check 0x010C
+on completion polls. Never resend an uncertain start with a new ID. The
+[reference master](../rtu_master_tcp_slave_translator/README.md) implements this flow.
 
-### Existing scale protocol
+### Scale protocol
 
-Write `'R', target_lo, target_hi`; read `hit_once, weight_lo, weight_hi`. Both quantities are unsigned grams ×10. The scale code uses addresses 0x2A/0x2B; configure one module for each (the committed sketch defaults to 0x2B).
-
-The protocol provides no tare-complete acknowledgement, sample counter, timestamp, sensor-health flag, or calibration-mode flag. A frozen-but-ACKing scale, ignored tare, or unsuitable HX711 timing cannot be conclusively identified. Commission with current limiting, a catch vessel, a verified time limit, and an independent stop. A future scale-firmware/protocol upgrade is a separate task; it was not silently included here.
+Use the [current scale sketch and message format](../dispenser_slave_scale_feedback/README.md).
+The Mega refuses an old scale, a mismatched request, invalid CRC, sensor
+failure or an out-of-range reading. A responding scale must continue to
+produce distinct measurements. Repeated weights are allowed.
 
 ## Build and tests
 
@@ -166,6 +176,7 @@ On this workstation the toolchain is project-local in ignored `.tools/`; it does
 ```sh
 cd "$HOME/Barns Dispenser"
 make test
+make stress
 make compile
 ```
 
@@ -178,7 +189,7 @@ arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 --warnings all motor_
 make test
 ```
 
-Host tests require `g++`/make with AddressSanitizer and UndefinedBehaviorSanitizer, plus Python 3.8+. They exercise the same `Controller.cpp`, `Protocol.cpp`, and `UsbConsole.cpp` used in the Mega sketch, with simulated hardware/time. Tests include channel mapping, disabled-actuation defaults, mutual exclusion, relay timing, faults/cancelled starts, scale failures, tare/timeout/soft-cut behavior, timer wrap, malformed CLI input, and 60,000 malformed/random Modbus frames. USB tests cover reply preservation, abort while transmitting, Busy rejection, and completion/fault reporting; Python tests use simulated serial to check synchronization, timeouts, disconnects, reset detection, no retries, and serialized abort/poll handling. No pySerial dependency or physical serial port is needed for tests. They do not simulate electrical behavior or qualify physical UART/I2C timing.
+Host tests require `g++`/make with AddressSanitizer and UndefinedBehaviorSanitizer, plus Python 3.8+. They exercise the same `Controller.cpp`, `Protocol.cpp`, and `UsbConsole.cpp` used in the Mega sketch, with simulated hardware/time. Tests include channel mapping, the optional commissioning lock, mutual exclusion, relay timing, faults/cancelled starts, scale failures, tare/timeout/soft-cut behavior, timer wrap, malformed CLI input, and 60,000 malformed/random Modbus frames. USB tests cover reply preservation, abort while transmitting, Busy rejection, and completion/fault reporting; Python tests use simulated serial to check synchronization, timeouts, disconnects, reset detection, no retries, and serialized abort/poll handling. No pySerial dependency or physical serial port is needed for tests. They do not simulate electrical behavior or qualify physical UART/I2C timing.
 
 Build output is ignored under `build/mega/`. `make compile` does not upload. On 2026-11-05 the user requested an upload, confirmed external motor power was disconnected, and the locked build was uploaded and verified on the connected Mega. See [UPLOAD-20261105.md](UPLOAD-20261105.md) for the firmware hash, backups, and live serial checks. Motor-powered commissioning remains pending.
 
@@ -188,7 +199,7 @@ Build output is ignored under `build/mega/`. `make compile` does not upload. On 
 2. Resolve the restored 5 V relay coil on LOW; confirm coil voltage and D23 HIGH/LOW contact polarity. Verify a relay change occurs with zero load current, including motor coast/flyback. Increase off/settle intervals if measured behavior requires it.
 3. Qualify the 24 V barrel connection, fuse, wiring, switch current limits, buck thermal/current capacity, and Mega VIN/5 V loading. One 3 A motor does not leave 3 A of additional capacity in an LM2596. No software setting fixes those ratings.
 4. Measure D51 logic levels with an actual driver fault and A5/A8 dry/wet levels. Check faults with every operation, missing-scale/SDA-held-low cases, and commands issued at a pending-start boundary. Confirm no automatic restart.
-5. Calibrate both scales. Verify tare/filter timing, correct address/group, volume/weight accuracy, early cutoff, response to sensor faults, and time limits. Account explicitly for frozen-scale risk.
+5. Check each stored calibration against the 500 g reference. Verify tare/filter timing, correct address/group, volume/weight accuracy, early cutoff, response to sensor faults, and time limits. Confirm the motor stops on a frozen sample counter.
 6. The source enable flag is already true at the user's request. First verify the uploaded firmware's `commissioned=1`/register 0x010A=1 and test GPIO behavior with external motor power disconnected. Only after the hardware checks, perform supervised current-limited, one-load-at-a-time motor tests. Enabling firmware is not a certification or permission to skip hardware fixes.
 
 For a USB-only logic test, send `status`, then `trigger Milk1 0.1` from the local USB console, or `d.trigger Milk1 0.1` through the repository's reference Modbus master. This requests LOW rail and a 100 ms D33 enable pulse after relay timing; it does not require a scale. With motor power disconnected, observe D33 with a logic probe/scope rather than expecting motor movement. `abort` / `d.abort` cancels operation and latches the abort fault; use `clear` / `d.clear` afterward only when inputs are healthy. These are operator test instructions, not commands automatically issued during upload.

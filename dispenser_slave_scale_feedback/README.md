@@ -2,10 +2,11 @@
 
 Nano Every firmware for a 3-digit 7-seg display + HX711 load cell. Provides tare/cal UI and an I2C protocol for the dispenser controller.
 
-With [Mega Controller 2](../motor_board_controller_2/SCALE-COMPATIBILITY-20261214.md),
-use `0x2B` for Sauce and `0x2A` for Milk. The committed default is Sauce.
-The current reply can return cached weight during tare, calibration or sensor
-failure. See the linked audit before relying on automatic cutoff.
+For [Mega 0x0300](../motor_board_controller_2/RELIABILITY.md) use 0x2B
+for Sauce and 0x2A for Milk. The default is Sauce. Keep ScaleProtocol.h
+beside the sketch. From the repo root, `python3 tools/export_firmware.py --scales`
+prepares both named folders under `build/arduino/`. Do not install two
+copies of the same address. The previous three-byte protocol is incompatible.
 
 ## Hardware
 - HX711: `DOUT=A2`, `SCK=A3`
@@ -19,22 +20,43 @@ failure. See the linked audit before relying on automatic cutoff.
 - IDLE: display blank, green LED off
 - READING: live weight, green LED on
 - CAL: shows `CAL`; enter via long press (~3 s)
-- Overflow shows `HI` and clamps I2C to 999.0 g
+- Overflow shows `HI` and sets the I²C over-range flag. Sensor failure also shows `HI` with a separate failure flag.
 
 ## UI Actions
 - Startup: auto-tare (20-sample average), enters READING
 - Short press: tare (20-sample average), clears red LED and target
-- Long press: enter CAL, perform silent tare, place known weight, short press to store scale to EEPROM
+- Long press with the scale empty to enter CAL. Wait for the tare beep, place the 500 g block, then short press to store the factor in EEPROM.
 
-## I2C Protocol
-- Write: `'R' + uint16 target_x10` (little endian) → performs tare then arms target, clears red LED
-- Read: 3 bytes `[hit_once, weight_x10_lo, weight_x10_hi]`; `hit_once` clears after one read
-- Red LED latches when target reached; cleared on tare or new target
+## I²C protocol v2
+
+All multibyte fields are little endian. The last byte of each frame is
+CRC-8 with polynomial 0x07 and initial value 0 over all preceding bytes.
+
+| Direction | Bytes in transmission order |
+| --- | --- |
+| Arm or cancel (7 bytes) | `A2` hex, ASCII A or C, dose ID (2), target in tenths of a gram (2), CRC |
+| Read (9 bytes) | `A2` hex, flags, dose ID (2), sample number (2), weight in tenths of a gram (2), CRC |
+
+Arm requires a nonzero dose ID and target 1–9990. Cancel requires a
+matching dose ID and target zero. Each valid arm clears the prior readings
+and hit latch. Tare averages 20 conversions. Calibration uses 32 conversions
+for the reference. A missing conversion for 250 ms, ADC saturation, a
+stuck data line or a job lasting 4 s raises a sensor failure.
+The local button is ignored during an active dose, including while taring.
+A request during calibration or another job is refused. The scale releases
+the dose after cancellation or 1 s without polls.
+
+Flags are 1 ready, 2 healthy, 4 target hit, 8 over 999 g, 16 below −0.2 g
+and 32 sensor failure. Zero indicates no valid measurement. A normal reply
+needs both ready and healthy. The sample counter advances on every new
+six-conversion average. Hit and range flags persist for the dose. Reading
+does not clear them. The red LED stays on after a hit until the next tare.
+The displayed weight clips to 0–999 g while the flags preserve range errors.
 
 ## Notes
 - `kScaleDebugLog = false` suppresses the five status lines per second and the
   per-dose I²C tare message. Startup and local button or calibration messages
   remain available. Set this flag to true only when collecting bench diagnostics.
   There is no stored event history. EEPROM holds calibration data.
-- Sign is inverted in firmware to match flipped sensor orientation.
+- The signed EEPROM factor and original 500 g calibration procedure are preserved. A missing or invalid record uses the original 420 counts/g default. Verify each scale against the reference after upload.
 - Auto-idle after 60 s without a ≥1 g change while in READING.

@@ -8,6 +8,11 @@ build. The [December board notes](BOARD-REFERENCE-20261214.md) show a different
 console with a `Mega One-Shot` banner. The instructions below describe Controller 2,
 which was compiled and tested locally.
 
+Read the [v3 upgrade checklist](RELIABILITY.md) first. Use the matching Nano
+Every scale firmware on both units and update the reference master if used.
+A reset with an unfinished operation or uncleared fault inhibits startup HIGH
+and new starts. Check the dose and fault inputs before an explicit clear.
+
 ## Manual Arduino IDE upload
 
 1. Disconnect external motor power for the initial upload/checks. Close other
@@ -16,14 +21,14 @@ which was compiled and tested locally.
    `motor_board_controller_2/motor_board_controller_2.ino`.
    Keep it in its complete `motor_board_controller_2` folder. Do not paste the `.ino`
    into an empty sketch or copy that file alone: it requires `BoardConfig.h`,
-   `Controller.h/.cpp`, `Protocol.h/.cpp`, and `UsbConsole.h/.cpp` alongside it.
+   `Controller.h/.cpp`, `Protocol.h/.cpp`, `UsbConsole.h/.cpp`, `OperationJournal.h` and `ScaleProtocol.h` alongside it.
 3. In Boards Manager, install/select **Arduino AVR Boards 1.8.6**. Choose
    **Arduino Mega or Mega 2560**, processor **ATmega2560 (Mega 2560)** if shown,
    and the port corresponding to your connected Mega.
 4. Click **Verify**, then **Upload**. Wait for the successful upload message.
 5. Open **Serial Monitor**. Set **115200 baud** and **Newline** (CRLF also works).
    Opening the port may reset the board and reopen the [manual HIGH window](README.md#manual-buttons-and-the-startup-relay).
-   Startup automatically prints the same
+   Startup prints the available reset flags, then the same
    command guide as `help`, followed by the `kind=boot` status line. Wait about
    three seconds, then send
    `status`. This build reports `kind=reply cmd=status`, `usb=2`, and `commissioned=1`.
@@ -49,14 +54,14 @@ These commands do not request an actuator start. A dry/healthy board should repo
 input or wiring rather than disabling protection. `commissioned=0` means the
 uploaded firmware is locked. Missing `usb=2` means it predates this USB update.
 
-The Serial Monitor displays the command guide once at startup, boot status, and
+The Serial Monitor displays reset flags, the startup guide, boot status and
 command replies, **not a continuous log**. Send `help` to display the guide again
 if you opened the monitor after startup and missed it. Printing the guide
 does not execute any commands. Sending `help`, `list` or `status` ends the manual
 HIGH window. The Python console sends `status` on connection.
 
 The Mega reuses a fixed 640-byte reply buffer and holds at most one further
-complete line. Neither board stores a log history. The Python console writes
+complete line. Neither board stores a growing log. The Mega rotates a fixed recovery record in EEPROM. The Python console writes
 to the terminal without creating files. The scale disables periodic and
 per-dose debug output by default. If a separate program records serial output
 to disk, set a size or rotation limit in that program.
@@ -77,7 +82,7 @@ Useful response fields:
 | `ack=state` | Status snapshot or the resulting fault after an executed abort |
 | `ack=ok` | Non-start command acknowledged; inspect status too |
 | `rc` / `error` / `error_name` | Command result and numeric/named error |
-| `status` | 0 idle, 1 active, 2 motor fault, 3 leak fault, 4 scale fault, 5 timeout, 6 aborted |
+| `status` | 0 idle, 1 active, 2 motor fault, 3 leak fault, 4 scale fault, 5 timeout, 6 aborted, 8 serial link fault, 9 interrupted |
 | `phase` / `phase_name` | Idle, taring, motor-off delay, relay settling, running, finishing, fault |
 | `channel` | 1–15 Sauce1–15, 16–22 Milk1–7, 23 rinser, 0 none |
 | `weight_x10` | Last recorded grams ×10; **not a fresh idle scale reading** |
@@ -152,10 +157,12 @@ before issuing another start. **Never repeat a start merely because its reply wa
 lost.** Closing a serial connection is not confirmation of abort.
 
 Use one controlling application and no Modbus master during these USB tests.
-Replies have command labels, but no unique operation IDs or persistent transaction
-log. Channel/elapsed checks can detect some interference; they cannot prove
-completion belongs to your dose if another controller changes operations between
-polls. Modbus sequence numbers remain echoes, not deduplication tokens.
+USB replies have command labels. Channel and elapsed checks cannot distinguish
+every intervening command from another controller. Modbus starts use a separate
+[transaction ID check](README.md#modbus-rtu). A partial USB line expires
+after 2 s and is discarded through its terminator. Use Serial Monitor with
+Newline and send complete lines. Receive saturation or a stuck RS-485
+transmitter latches LinkFault. Investigate communication before clearing.
 
 pySerial's documented [timeouts, reads/writes, and port opening behavior](https://pyserial.readthedocs.io/en/latest/pyserial_api.html)
 are the basis for the bounded I/O and startup handling. Actual USB/reset timing
@@ -175,7 +182,7 @@ bypass a physical fault to make a test run.
 | `trigger Milk1 5`, then `rinse 1` while active in Serial Monitor | Wait for the trigger reply first; rinse is rejected Busy and is not queued |
 | `abort` from idle, during an operation or during the speed change | Outputs off, pending start cancelled, Aborted error 8 latched until cleared |
 | `clear` after recovery | Idle, outputs remain off |
-| Reset with no incoming commands | All motor and rinser pins LOW. With healthy inputs, D23 goes HIGH at 500 ms and LOW at 20 s. |
+| Clean reset with no incoming commands | All motor and rinser pins LOW. With healthy inputs, D23 goes HIGH at 500 ms and LOW at 20 s. |
 | Send `status` during startup HIGH | D23 returns LOW and stays LOW until a command requests HIGH or the Mega resets. |
 | Command a HIGH run across 20 s | The motor runs for the requested time. D23 returns LOW after completion and the 100 ms motor-off wait. |
 
@@ -223,21 +230,24 @@ for 50 ms before the motor can resume. A target reading or scale hit during
 either wait keeps the motor off. Legacy soft setting 50 requests no early cutoff.
 The 45 s timeout includes tare, the rest and relay delays. Completion includes
 settling without automatic top-up. Sauce uses 0x2B. Verify final delivered weight independently.
-The old scale protocol has no freshness counter or tare-complete acknowledgement:
-a frozen-but-responding scale remains an unresolved limitation.
+A new sample must arrive after relay settling. If the scale cannot produce
+fresh measurements, the controller latches ScaleFault and keeps the motor off.
 
 ## Repeatable local verification (no board required)
 
 ```sh
 cd "$HOME/Barns Dispenser"
 make test
+make stress
 make compile
 ```
 
-The C++ suite runs 14 test groups against Controller, Protocol and UsbConsole
+The C++ suite runs 23 test groups against Controller, Protocol and UsbConsole
 under ASan/UBSan. These cover 60,000 malformed/random Modbus frames, USB reply
 preservation, the slowdown rest, immediate abort, Busy rejection and fault cases.
-The Python suite uses simulated serial/time to check startup, parsing, acceptance
+The integrated simulation runs the Mega and Nano sketches together with simulated
+GPIO, I²C, EEPROM and HX711 readings. The optional `make stress` target runs
+a million dispensing cycles with simulated feedback. The Python suite uses simulated serial/time to check startup, parsing, acceptance
 versus completion, bounded waits, no retries, resets/disconnects, and Ctrl-C ordering.
 Neither suite opens a real serial port. `make compile` builds for Mega 2560 with
 the local `.tools/` toolchain; it does not upload.

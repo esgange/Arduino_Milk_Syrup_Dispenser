@@ -5,12 +5,15 @@ void Controller::begin() {
   hw_.outputsOff();
   phase_ = Phase::Idle;
   fault_ = None;
-  healthy_ = false;
+  healthy_ = qualified_ = false;
   started_ = false;
   // setup() has initialized the relay and all motor pins LOW.
   railHigh_ = false;
-  startup_ = commissioned_;
+  dirty_ = !hw_.restore(nextId_);
+  lastModbusId_ = 0;
+  startup_ = commissioned_ && !dirty_;
   checkInputs();
+  if (dirty_ && fault_ == None) latch(Interrupted);
 }
 
 void Controller::selectRail(bool high) {
@@ -34,13 +37,17 @@ void Controller::latch(Error error) {
     elapsedMs_ = phaseAt_ - startedAt_;
   }
   phase_ = Phase::Fault;
+  if (!dirty_) {
+    dirty_ = true;  // Do not keep writing on every tick of a persistent fault.
+    if (!hw_.save(nextId_, true) && fault_ == None) fault_ = Interrupted;
+  }
   if (fault_ == None) fault_ = error;  // Preserve the first fault.
 }
 
 bool Controller::checkInputs() {
   const Inputs input = hw_.inputs();
   if (input.motorFault || input.leak) {
-    healthy_ = false;
+    healthy_ = qualified_ = false;
     latch(input.leak ? LeakFault : MotorFault);
     return false;
   }
@@ -48,6 +55,8 @@ bool Controller::checkInputs() {
     healthy_ = true;
     healthySince_ = hw_.nowMs();
   }
+  if (!qualified_ && hw_.nowMs() - healthySince_ >= kHealthyBeforeClearMs)
+    qualified_ = true;
   return true;
 }
 
@@ -68,7 +77,7 @@ Error Controller::validate(const Command& c) {
   }
 }
 
-Error Controller::execute(const Command& c) {
+Error Controller::execute(const Command& c, bool modbus) {
   // ABORT must not service a due pending start first, even for a single pulse.
   if (c.opcode == Abort) {
     checkInputs();
@@ -77,11 +86,12 @@ Error Controller::execute(const Command& c) {
   }
   // Check faults and deadlines first. A command at the qualification boundary
   // must not briefly enable startup HIGH before it takes control.
-  tick(!startup_);
+  tick(false);  // A status request must never advance a pending output start.
   const Error invalid = validate(c);
   if (startup_) {
     // Hand HIGH straight to a timed HIGH run without pulsing the relay LOW.
-    if (invalid == None && (c.opcode == Rinse || (c.opcode == Trigger && c.flags == 1)))
+    if (invalid == None && (!modbus || c.seq == nextId_) &&
+        (c.opcode == Rinse || (c.opcode == Trigger && c.flags == 1)))
       startup_ = false;
     else
       cancelStartup();
@@ -91,8 +101,12 @@ Error Controller::execute(const Command& c) {
   if (c.opcode == Clear) {
     if (busy()) return Busy;  // CLEAR is not a substitute for ABORT.
     if (!healthy_) return fault_;
-    if (hw_.nowMs() - healthySince_ < kHealthyBeforeClearMs) return NotReady;
+    if (!qualified_) return NotReady;
     hw_.outputsOff();
+    releaseScale();
+    if (dirty_ && !hw_.save(nextId_, false)) return Interrupted;
+    dirty_ = false;
+    lastModbusId_ = 0;
     fault_ = None;
     phase_ = Phase::Idle;
     channel_ = scale_ = 0;
@@ -104,18 +118,30 @@ Error Controller::execute(const Command& c) {
   if (fault_ != None) return fault_;
   if (busy()) return Busy;
   if (!commissioned_) return HardwareLocked;
-  if (!healthy_ || hw_.nowMs() - healthySince_ < kHealthyBeforeClearMs) return NotReady;
+  if (!qualified_) return NotReady;
+  if (modbus && c.seq != nextId_) return SequenceError;
 
   hw_.outputsOff();
+  releaseScale();
+  const uint32_t acceptedAt = hw_.nowMs();
+  dose_ = nextId_;
+  nextId_ = dose_ == 65535 ? 1 : dose_ + 1;
+  lastModbusId_ = modbus ? dose_ : 0;
+  // An interrupted write cannot leave a motor running. Recheck physical inputs
+  // after committing the transaction and before any further action.
+  dirty_ = true;
+  if (!hw_.save(nextId_, true)) { latch(Interrupted); return fault_; }
+  if (!checkInputs()) return fault_;
   operation_ = c.opcode;
   channel_ = c.opcode == Rinse ? 23 : channelFromId(c.motorId);
   scale_ = c.opcode == Rinse ? 0 : (channel_ <= kSauceCount ? 2 : 1);
   weight_ = 0;
   zeros_ = 0;
   started_ = true;
+  runStarted_ = false;
   elapsedMs_ = 0;
-  startedAt_ = phaseAt_ = hw_.nowMs();
-  lastPoll_ = startedAt_;
+  startedAt_ = acceptedAt;
+  lastPoll_ = phaseAt_ = hw_.nowMs();
   limitMs_ = c.opcode == Dispense ? uint32_t(c.timeoutS) * 1000 : uint32_t(c.durationX10) * 100;
   if (c.opcode == Dispense) {
     slowAt_ = (uint32_t(c.targetX10) * c.slowPctX10 + 500) / 1000;
@@ -124,7 +150,9 @@ Error Controller::execute(const Command& c) {
     const uint16_t offset = c.softPctX10 < 500 ? (500 - c.softPctX10 + 100) / 200 : 0;
     stopAt_ = c.targetX10 > offset ? c.targetX10 - offset : 1;
     phase_ = Phase::Taring;
-    if (!hw_.armScale(scale_, c.targetX10)) { latch(ScaleFault); return fault_; }
+    haveSample_ = false;
+    scaleArmed_ = true;
+    if (!hw_.armScale(scale_, dose_, c.targetX10)) { latch(ScaleFault); return fault_; }
     // A bounded I2C call may advance time or coincide with a physical fault.
     if (!checkInputs() || deadline()) return fault_;
   } else {
@@ -141,7 +169,8 @@ bool Controller::deadline() {
   }
   if (operation_ == Dispense &&
       ((phase_ == Phase::Taring && now - startedAt_ >= kTareDeadlineMs) ||
-       (phase_ != Phase::Taring && now - lastPoll_ >= kScaleReadDeadlineMs))) {
+       (phase_ != Phase::Taring && now - lastPoll_ >= kScaleReadDeadlineMs) ||
+       (haveSample_ && now - lastFresh_ >= kSampleDeadlineMs))) {
     latch(ScaleFault);
     return true;
   }
@@ -171,6 +200,63 @@ void Controller::finish() {
   phaseAt_ = hw_.nowMs();
   elapsedMs_ = phaseAt_ - startedAt_;
   phase_ = Phase::Idle;
+  if (hw_.save(nextId_, false)) dirty_ = false;
+  else latch(Interrupted);
+}
+
+void Controller::releaseScale() {
+  if (!scaleArmed_) return;
+  scaleArmed_ = false;
+  hw_.cancelScale(scale_, dose_);  // Best effort. The Nano also expires its session.
+}
+
+bool Controller::pollScale(bool& fresh) {
+  ScaleSample sample = {};
+  const bool ok = hw_.readScale(scale_, sample);
+  // A reply that *finishes* late must not renew either deadline.
+  if (!checkInputs() || deadline()) return false;
+  if (!ok || sample.dose != dose_ || sample.weightX10 > kMaxTargetX10) {
+    latch(ScaleFault);
+    return false;
+  }
+  lastPoll_ = hw_.nowMs();
+  if (sample.flags == 0 && phase_ == Phase::Taring && !haveSample_) return true;
+  if ((sample.flags & ~scale_v2::Hit) != scale_v2::Valid) {
+    latch(ScaleFault);
+    return false;
+  }
+  const uint16_t delta = sample.number - sampleNo_;
+  if (haveSample_ && delta == 0) {
+    if (sample.weightX10 != weight_ || sample.flags != sampleFlags_) {
+      latch(ScaleFault);
+      return false;
+    }
+    return true;
+  }
+  if (haveSample_ && delta >= 0x8000) { latch(ScaleFault); return false; }
+  haveSample_ = fresh = true;
+  sampleNo_ = sample.number;
+  sampleFlags_ = sample.flags;
+  lastFresh_ = lastPoll_;
+  weight_ = sample.weightX10;
+  const bool hit = (sample.flags & scale_v2::Hit) || weight_ >= stopAt_;
+  if (phase_ == Phase::Taring) {
+    if (hit) { latch(ScaleFault); return false; }
+    if (lastPoll_ - startedAt_ >= kTareMinimumMs) {
+      zeros_ = weight_ <= kTareToleranceX10 ? zeros_ + 1 : 0;
+      if (zeros_ >= kTareZeroSamples) switchRail(slowAt_ != 0);
+    }
+  } else if (!runStarted_ && (hit || weight_ > kTareToleranceX10)) {
+    latch(ScaleFault);
+    return false;
+  } else if (phase_ != Phase::Finishing && hit) {
+    hw_.outputsOff();
+    phase_ = Phase::Finishing;
+    phaseAt_ = hw_.nowMs();
+  } else if (phase_ == Phase::Running && desiredHigh_ && weight_ >= slowAt_) {
+    switchRail(false, kDispenseSlowdownRestMs);
+  }
+  return true;
 }
 
 void Controller::tick(bool allowScaleIo) {
@@ -187,41 +273,17 @@ void Controller::tick(bool allowScaleIo) {
   // the normal relay sequencing of a start or the 500 ms dispensing rest.
   if ((!busy() || phase_ == Phase::Taring) && railHigh_ &&
       hw_.nowMs() - phaseAt_ >= kMotorOffBeforeRelayMs) selectRail(false);
-  if (!busy()) return;
-  if (deadline()) return;
+  if (!busy() || deadline()) {
+    if (allowScaleIo) releaseScale();
+    return;
+  }
   // During RS-485 transmission service shutdowns, but defer I2C and starts.
   if (!allowScaleIo) return;
   uint32_t now = hw_.nowMs();
 
-  if (operation_ == Dispense) {
-    if (phase_ == Phase::Taring && now - startedAt_ >= kTareDeadlineMs) {
-      latch(ScaleFault);
-      return;
-    }
-    if (phase_ == Phase::Taring && now - startedAt_ < kTareMinimumMs) return;
-    if (now - lastPoll_ >= kScalePollMs) {
-      ScaleSample sample = {};
-      const bool ok = hw_.readScale(scale_, sample);
-      now = hw_.nowMs();
-      lastPoll_ = now;
-      if (!ok || sample.weightX10 > kMaxTargetX10) { latch(ScaleFault); return; }
-      if (!checkInputs() || deadline()) return;
-      weight_ = sample.weightX10;
-      if (phase_ == Phase::Taring) {
-        zeros_ = weight_ <= kTareToleranceX10 && weight_ < stopAt_ && !sample.hit ? zeros_ + 1 : 0;
-        if (zeros_ >= kTareZeroSamples) switchRail(slowAt_ != 0);
-        return;
-      }
-      // Check weight in EVERY post-tare phase, including relay dead time.
-      if (phase_ != Phase::Finishing && (sample.hit || weight_ >= stopAt_)) {
-        hw_.outputsOff();
-        phase_ = Phase::Finishing;
-        phaseAt_ = now;
-      } else if (phase_ == Phase::Running && desiredHigh_ && weight_ >= slowAt_) {
-        // Keep polling the scale and checking stops while the motor coasts.
-        switchRail(false, kDispenseSlowdownRestMs);
-      }
-    }
+  bool fresh = false;
+  if (operation_ == Dispense && now - lastPoll_ >= kScalePollMs) {
+    if (!pollScale(fresh)) return;
   }
 
   now = hw_.nowMs();
@@ -235,7 +297,10 @@ void Controller::tick(bool allowScaleIo) {
       break;
     case Phase::RelaySettle:
       if (now - phaseAt_ >= kRelaySettleMs) {
-        // No start is possible after an I2C/input/deadline failure above.
+        // Initial start and LOW restart both require a new filtered sample
+        // at or after relay settling. Cached replies never authorize motion.
+        if (operation_ == Dispense && !fresh) return;
+        runStarted_ = true;
         hw_.outputOn(channel_);
         phase_ = Phase::Running;
         runAt_ = now;
@@ -258,6 +323,8 @@ void Controller::result(Error commandError, uint16_t seq, uint16_t regs[11]) con
     case ScaleFault: regs[2] = 4; break;
     case Timeout: regs[2] = 5; break;
     case Aborted: regs[2] = 6; break;
+    case LinkFault: regs[2] = 8; break;
+    case Interrupted: regs[2] = 9; break;
     default: regs[2] = busy() ? 1 : 0; break;
   }
   regs[3] = seq;

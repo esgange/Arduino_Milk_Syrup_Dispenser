@@ -1,5 +1,8 @@
 # Motor Board Controller 2 — audit and implementation record
 
+> **Historical findings.** See the [Mega 0x0300 upgrade and recovery notes](RELIABILITY.md)
+> for implemented fixes, compatibility changes and remaining hardware checks.
+
 See the [continuous operation audit](CONTINUOUS-OPERATION-AUDIT-20261214.md)
 for the December rollover, overflow, communications and fault recovery tests
 on the Mega and Nano Every.

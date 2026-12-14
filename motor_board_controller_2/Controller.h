@@ -1,11 +1,12 @@
 #pragma once
 #include "BoardConfig.h"
+#include "ScaleProtocol.h"
 
 namespace mbc2 {
 enum Error : uint16_t {
   None = 0, Busy = 1, MotorFault = 2, LeakFault = 3, ScaleFault = 4,
   Timeout = 5, BadArgs = 6, InvalidCommand = 7, Aborted = 8,
-  HardwareLocked = 9, NotReady = 10
+  HardwareLocked = 9, NotReady = 10, SequenceError = 11, LinkFault = 12, Interrupted = 13
 };
 enum Opcode : uint16_t { Status = 1, Clear = 2, Abort = 3,
                          Dispense = 10, Rinse = 11, Trigger = 12 };
@@ -25,7 +26,10 @@ struct Command {
   uint16_t flags = 0;
 };
 struct Inputs { bool motorFault; bool leak; };
-struct ScaleSample { uint16_t weightX10; bool hit; };
+struct ScaleSample {
+  uint16_t weightX10, dose, number;
+  uint8_t flags;
+};
 class Hardware {
  public:
   virtual ~Hardware() {}
@@ -35,7 +39,11 @@ class Hardware {
   // Called only after outputsOff and relay settling; channel is 1..23.
   virtual void outputOn(uint8_t channel) = 0;
   virtual void selectRail(bool high) = 0;
-  virtual bool armScale(uint8_t scale, uint16_t targetX10) = 0;
+  virtual bool armScale(uint8_t scale, uint16_t dose, uint16_t targetX10) = 0;
+  virtual void cancelScale(uint8_t scale, uint16_t dose) = 0;
+  // Save before starting or after stopping, never while a motor runs.
+  virtual bool restore(uint16_t& nextId) = 0;  // false requires reconciliation
+  virtual bool save(uint16_t nextId, bool interrupted) = 0;
   virtual bool readScale(uint8_t scale, ScaleSample& sample) = 0;
 };
 class Controller {
@@ -46,7 +54,11 @@ class Controller {
   // USB help/list bypass execute() but still end the manual startup window.
   void cancelStartup();
   void tick(bool allowScaleIo = true);
-  Error execute(const Command& command);
+  Error execute(const Command& command, bool modbus = false);
+  uint16_t nextId() const { return nextId_; }
+  uint16_t lastModbusId() const { return lastModbusId_; }
+  uint32_t nowMs() const { return hw_.nowMs(); }
+  void linkFault() { latch(LinkFault); }
   void result(Error commandError, uint16_t seq, uint16_t registers[11]) const;
   bool busy() const { return phase_ != Phase::Idle && phase_ != Phase::Fault; }
   Phase phase() const { return phase_; }
@@ -62,7 +74,13 @@ class Controller {
   uint8_t channel_ = 0, scale_ = 0, zeros_ = 0;
   uint16_t weight_ = 0, slowAt_ = 0, stopAt_ = 0;
   bool desiredHigh_ = false, railHigh_ = false, startup_ = false;
-  bool healthy_ = false, started_ = false;
+  bool healthy_ = false, qualified_ = false, started_ = false;
+  uint16_t nextId_ = 1, lastModbusId_ = 0, dose_ = 0, sampleNo_ = 0;
+  uint8_t sampleFlags_ = 0;
+  uint32_t lastFresh_ = 0;
+  bool runStarted_ = false, haveSample_ = false, scaleArmed_ = false, dirty_ = false;
+  void releaseScale();
+  bool pollScale(bool& fresh);
   uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
   uint32_t motorOffMs_ = 0;
   uint32_t runAt_ = 0, lastPoll_ = 0, limitMs_ = 0, elapsedMs_ = 0;

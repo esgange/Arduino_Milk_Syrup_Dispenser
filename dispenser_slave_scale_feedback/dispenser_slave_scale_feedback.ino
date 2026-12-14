@@ -2,6 +2,9 @@
 #include <Wire.h>
 #include <EEPROM.h>
 #include <math.h>
+#include "ScaleProtocol.h"
+#include <avr/wdt.h>
+#include <avr/cpufunc.h>
 
 const byte PIN_DOUT   = A2;
 const byte PIN_SCK    = A3;
@@ -26,7 +29,6 @@ const float    MAJOR_CHANGE_G   = 1.0f;
 const uint32_t BUZZER_ON_MS     = 50;
 
 float g_scale = 420.0f;
-const float DEAD_BAND_G = 0.10f;
 long g_tareOffset = 0;
 float CAL_WEIGHT_G = 500.0f;
 
@@ -34,10 +36,7 @@ const uint8_t FILTER_WINDOW = 6;
 float g_filterAccum = 0.0f;
 uint8_t g_filterCount = 0;
 
-volatile bool g_hxReadyFlag = false;
-volatile float g_units_shared = 0.0f;
-volatile uint16_t g_weight_x10 = 0;
-bool g_units_init = false;
+uint16_t g_weight_x10 = 0;
 
 constexpr uint8_t SEG_A = 1 << 0;
 constexpr uint8_t SEG_B = 1 << 1;
@@ -95,14 +94,20 @@ bool btn_pressed = false;
 uint32_t btn_pressStart = 0;
 bool btn_longFired = false;
 
-volatile bool g_targetActive = false;
-volatile uint16_t g_targetX10 = 0;
-volatile bool g_targetHitLatched = false;
-volatile bool g_i2cCmdPending = false;
-volatile uint16_t g_i2cPendingTargetX10 = 0;
-
-uint32_t g_lastPrintMs = 0;
-uint32_t g_buzzerUntilMs = 0;
+// Only the mailbox, poll flag and published reply cross the Wire ISR boundary.
+volatile uint8_t g_pending = 0;
+volatile uint16_t g_requestId = 0, g_requestTarget = 0;
+volatile bool g_polled = false;
+volatile uint8_t g_reply[scale_v2::ReplySize] = {};
+uint16_t g_dose = 0, g_targetX10 = 0, g_sample = 0;
+uint8_t g_flags = 0;
+uint32_t g_lastPoll = 0, g_lastConversion = 0, g_jobStarted = 0;
+uint32_t g_lastPrintMs = 0, g_beepStart = 0;
+bool g_beeping = false, g_failed = false;
+enum Job : uint8_t { Reading, StartupTare, ButtonTare, DoseTare, CalTare, CalCapture };
+Job g_job = Reading;
+int64_t g_sum = 0;
+uint8_t g_count = 0;
 
 const int EEPROM_ADDR = 0;
 const uint32_t EEPROM_MAGIC_SCALE = 0x53434C45UL;
@@ -151,7 +156,7 @@ bool eepromLoadScaleOnly() {
       pd.sum == calc &&
       isfinite(pd.scale) &&
       pd.scale != 0.0f) {
-    g_scale = (pd.scale > 0) ? pd.scale : -pd.scale;
+    g_scale = pd.scale;  // A reversed load cell must keep its calibrated sign.
     Serial.println(F("EEPROM: loaded scale."));
     return true;
   }
@@ -169,89 +174,25 @@ inline void setRedLED(bool on) {
 
 static const bool HX_INVERT_SIGN = true;
 
-inline long hx_read_now_assuming_ready() {
-  unsigned long v = 0;
-
-  for (byte i = 0; i < 24; i++) {
+// Poll DOUT as a level so a missed falling edge cannot stop sampling.
+// Keep just each HIGH pulse atomic, leaving interrupts enabled between bits.
+bool readConversion(long& value) {
+  uint32_t bits = 0;
+  for (byte i = 0; i < 25; ++i) {
+    noInterrupts();
     digitalWrite(PIN_SCK, HIGH);
     delayMicroseconds(1);
-
-    v = (v << 1) | (digitalRead(PIN_DOUT) ? 1UL : 0UL);
-
+    if (i < 24) bits = (bits << 1) | (digitalRead(PIN_DOUT) ? 1UL : 0UL);
     digitalWrite(PIN_SCK, LOW);
+    interrupts();
     delayMicroseconds(1);
   }
-
-  digitalWrite(PIN_SCK, HIGH);
-  delayMicroseconds(1);
-  digitalWrite(PIN_SCK, LOW);
-  delayMicroseconds(1);
-
-  if (v & 0x800000UL) {
-    v |= 0xFF000000UL;
-  }
-
-  long s = (long)v;
-  return HX_INVERT_SIGN ? -s : s;
-}
-
-bool hx_wait_ready_timeout(uint32_t timeout_ms = 1000) {
-  uint32_t t0 = millis();
-
-  while (digitalRead(PIN_DOUT)) {
-    if (millis() - t0 > timeout_ms) {
-      return false;
-    }
-  }
-
+  if (digitalRead(PIN_DOUT) == LOW || bits == 0x800000UL || bits == 0x7FFFFFUL)
+    return false;  // Stuck LOW or converter saturation.
+  if (bits & 0x800000UL) bits |= 0xFF000000UL;
+  const int32_t raw = int32_t(bits);
+  value = HX_INVERT_SIGN ? -raw : raw;
   return true;
-}
-
-long hx_read_blocking() {
-  if (!hx_wait_ready_timeout()) {
-    return 0;
-  }
-  return hx_read_now_assuming_ready();
-}
-
-long hx_read_average_withScan(uint16_t N) {
-  long long sum = 0;
-
-  for (uint16_t i = 0; i < N; i++) {
-    while (digitalRead(PIN_DOUT)) {
-      uint32_t now = micros();
-
-      if ((uint32_t)(now - g_lastScan) >= SCAN_INTERVAL_US) {
-        g_lastScan = now;
-
-        digitalWrite(DIGIT_PINS[0], LOW);
-        digitalWrite(DIGIT_PINS[1], LOW);
-        digitalWrite(DIGIT_PINS[2], LOW);
-
-        if (g_displayEnabled) {
-          g_scanIdx = (g_scanIdx + 1) % 3;
-
-          for (uint8_t s = 0; s < 7; s++) {
-            digitalWrite(
-              SEG_PINS[s],
-              (g_glyph[g_scanIdx] & (1 << s)) ? HIGH : LOW
-            );
-          }
-
-          digitalWrite(SEG_PINS[7], g_dp[g_scanIdx] ? HIGH : LOW);
-          digitalWrite(DIGIT_PINS[g_scanIdx], HIGH);
-        }
-      }
-    }
-
-    sum += hx_read_now_assuming_ready();
-  }
-
-  return (long)(sum / (long long)N);
-}
-
-void hx_dataReadyISR() {
-  g_hxReadyFlag = true;
 }
 
 inline void display_allDigitsOff() {
@@ -390,281 +331,214 @@ void enterCal() {
   display_showCAL();
 }
 
-void armTarget(uint16_t target_x10) {
-  if (g_mode == MODE_CAL_WAIT_WEIGHT) {
+void publish() {
+  uint8_t bytes[scale_v2::ReplySize] = {scale_v2::Version, g_flags};
+  scale_v2::put16(bytes + 2, g_dose);
+  scale_v2::put16(bytes + 4, g_sample);
+  scale_v2::put16(bytes + 6, g_weight_x10);
+  bytes[8] = scale_v2::crc(bytes, 8);
+  noInterrupts();
+  for (uint8_t i = 0; i < sizeof(bytes); ++i) g_reply[i] = bytes[i];
+  interrupts();
+}
+
+void onI2CReceive(int count) {
+  uint8_t b[scale_v2::CommandSize];
+  int n = 0;
+  while (Wire.available()) {
+    const uint8_t byteRead = Wire.read();
+    if (n < int(sizeof(b))) b[n] = byteRead;
+    ++n;
+  }
+  if (count != int(sizeof(b)) || n != count || b[0] != scale_v2::Version ||
+      b[6] != scale_v2::crc(b, 6)) return;
+  const uint16_t id = scale_v2::get16(b + 2), target = scale_v2::get16(b + 4);
+  if (!id) return;
+  if (b[1] == scale_v2::Arm) {
+    if (g_pending || !target || target > scale_v2::MaxWeight) return;
+  } else if (b[1] != scale_v2::Cancel || target || (g_pending && g_requestId != id)) {
     return;
   }
-
-  if (target_x10 > 9990) {
-    target_x10 = 9990;
-  }
-
-  noInterrupts();
-  g_targetX10 = target_x10;
-  g_targetActive = true;
-  interrupts();
-
-  float val;
-  noInterrupts();
-  val = g_units_shared;
-  interrupts();
-
-  enterReading(val);
-
-  uint16_t w_x10 =
-    (uint16_t)min(9990L, (long)(val * 10.0f + 0.5f));
-
-  if (w_x10 >= target_x10) {
-    noInterrupts();
-    g_targetActive = false;
-    g_targetHitLatched = true;
-    interrupts();
-
-    setRedLED(true);
-  }
-}
-
-void checkTargetHitOnUpdate(float val) {
-  bool active;
-  uint16_t t;
-
-  noInterrupts();
-  active = g_targetActive;
-  t = g_targetX10;
-  interrupts();
-
-  if (!active) {
-    return;
-  }
-
-  uint16_t w_x10 =
-    (uint16_t)min(9990L, (long)(val * 10.0f + 0.5f));
-
-  if (w_x10 >= t) {
-    noInterrupts();
-    g_targetActive = false;
-    g_targetHitLatched = true;
-    interrupts();
-
-    setRedLED(true);
-  }
-}
-
-void doShortPressTare() {
-  g_displayEnabled = true;
-  display_showSET();
-
-  detachInterrupt(digitalPinToInterrupt(PIN_DOUT));
-
-  long t = hx_read_average_withScan(20);
-  g_tareOffset = t;
-  g_hxReadyFlag = false;
-
-  attachInterrupt(
-    digitalPinToInterrupt(PIN_DOUT),
-    hx_dataReadyISR,
-    FALLING
-  );
-
-  g_filterAccum = 0.0f;
-  g_filterCount = 0;
-  g_buzzerUntilMs = millis() + BUZZER_ON_MS;
-
-  Serial.println(F("Tare done (button)."));
-  setRedLED(false);
-
-  noInterrupts();
-  g_targetActive = false;
-  interrupts();
-
-  g_overflowDisplay = false;
-
-  float val;
-  noInterrupts();
-  val = g_units_shared;
-  interrupts();
-
-  enterReading(val);
-}
-
-void doStartupTare() {
-  g_displayEnabled = true;
-  display_showSET();
-
-  long t = hx_read_average_withScan(20);
-  g_tareOffset = t;
-
-  Serial.println(F("Tare done (startup)."));
-
-  setRedLED(false);
-  g_overflowDisplay = false;
-
-  g_filterAccum = 0.0f;
-  g_filterCount = 0;
-  g_buzzerUntilMs = millis() + BUZZER_ON_MS;
-
-  float val;
-  noInterrupts();
-  val = g_units_shared;
-  interrupts();
-
-  enterReading(val);
-}
-
-void queueI2CArm(uint16_t tx10) {
-  noInterrupts();
-  g_i2cPendingTargetX10 = (tx10 > 9990) ? 9990 : tx10;
-  g_i2cCmdPending = true;
-  interrupts();
-}
-
-void captureCalibrationIfInCAL();
-
-void pollButton() {
-  bool reading = digitalRead(PIN_BTN);
-
-  if (reading != btn_lastReading) {
-    btn_lastDebounce = millis();
-    btn_lastReading = reading;
-  }
-
-  if (millis() - btn_lastDebounce > BTN_DEBOUNCE_MS) {
-    if (reading != btn_stable) {
-      btn_stable = reading;
-
-      if (btn_stable == LOW) {
-        btn_pressed = true;
-        btn_pressStart = millis();
-        btn_longFired = false;
-      } else {
-        uint32_t dur = millis() - btn_pressStart;
-        btn_pressed = false;
-
-        if (!btn_longFired && dur >= BTN_DEBOUNCE_MS) {
-          if (g_mode == MODE_CAL_WAIT_WEIGHT) {
-            captureCalibrationIfInCAL();
-          } else {
-            doShortPressTare();
-          }
-        }
-      }
-    }
-
-    if (btn_pressed && !btn_longFired) {
-      uint32_t held = millis() - btn_pressStart;
-
-      if (held >= BTN_LONG_MS) {
-        btn_longFired = true;
-
-        Serial.println(F("Entering CAL mode..."));
-        enterCal();
-
-        detachInterrupt(digitalPinToInterrupt(PIN_DOUT));
-
-        long t = hx_read_average_withScan(20);
-        g_tareOffset = t;
-        setRedLED(false);
-
-        attachInterrupt(
-          digitalPinToInterrupt(PIN_DOUT),
-          hx_dataReadyISR,
-          FALLING
-        );
-
-        g_filterAccum = 0.0f;
-        g_filterCount = 0;
-        g_buzzerUntilMs = millis() + BUZZER_ON_MS;
-
-        Serial.println(
-          F("Place known weight, then short-press to confirm.")
-        );
-      }
-    }
-  }
-}
-
-void onI2CReceive(int numBytes) {
-  if (numBytes < 1) {
-    return;
-  }
-
-  uint8_t cmd = Wire.read();
-  numBytes--;
-
-  if (cmd == 'R' && numBytes >= 2) {
-    uint8_t lo = Wire.read();
-    uint8_t hi = Wire.read();
-
-    uint16_t tx10 = (uint16_t)(lo | (uint16_t(hi) << 8));
-    queueI2CArm(tx10);
-  } else {
-    while (numBytes-- > 0) {
-      (void)Wire.read();
-    }
-  }
+  g_requestId = id;
+  g_requestTarget = target;
+  g_pending = b[1];
 }
 
 void onI2CRequest() {
-  uint8_t hit = 0;
-  uint16_t w = 0;
-
-  noInterrupts();
-
-  if (g_targetHitLatched) {
-    hit = 1;
-    g_targetHitLatched = false;
-  }
-
-  w = g_weight_x10;
-  interrupts();
-
-  uint8_t buf[3] = {
-    hit,
-    (uint8_t)(w & 0xFF),
-    (uint8_t)((w >> 8) & 0xFF)
-  };
-
-  Wire.write(buf, 3);
+  uint8_t b[scale_v2::ReplySize];
+  for (uint8_t i = 0; i < sizeof(b); ++i) b[i] = g_reply[i];
+  Wire.write(b, sizeof(b));
+  g_polled = true;  // Reading never clears the target latch or advances the sample.
 }
 
-void captureCalibrationIfInCAL() {
-  if (g_mode != MODE_CAL_WAIT_WEIGHT) {
+void stopBeep() {
+  g_beeping = false;
+  digitalWrite(PIN_BUZZER, LOW);
+}
+
+void startJob(uint8_t job) {
+  stopBeep();
+  g_job = Job(job);
+  g_jobStarted = g_lastConversion = millis();
+  g_count = g_filterCount = 0;
+  g_sum = 0;
+  g_filterAccum = 0;
+  g_sample = g_weight_x10 = 0;
+  g_failed = g_overflowDisplay = false;
+  g_flags = 0;
+  setRedLED(false);
+  g_displayEnabled = true;
+  if (job == CalTare || job == CalCapture) enterCal();
+  else display_showSET();
+  publish();
+}
+
+void failSensor() {
+  g_failed = true;
+  g_job = Reading;
+  g_mode = MODE_READING;
+  g_flags = scale_v2::Failure;
+  setRedLED(true);
+  g_displayEnabled = true;
+  display_showHI();
+  publish();
+}
+
+void endDose() {
+  g_dose = g_targetX10 = 0;
+  g_flags = 0;
+  if (g_job == DoseTare) failSensor();  // No valid tare was completed.
+  publish();
+}
+
+void serviceRequests() {
+  noInterrupts();
+  const uint8_t action = g_pending;
+  const uint16_t id = g_requestId, target = g_requestTarget;
+  g_pending = 0;
+  const bool polled = g_polled;
+  g_polled = false;
+  interrupts();
+  const uint32_t now = millis();
+  if (polled) g_lastPoll = now;
+  if (g_dose && (now - g_lastPoll >= 1000 || (action == scale_v2::Cancel && id == g_dose)))
+    endDose();
+  if (action != scale_v2::Arm || g_dose || g_job != Reading || g_mode == MODE_CAL_WAIT_WEIGHT)
+    return;
+  g_dose = id;
+  g_lastPoll = now;
+  g_targetX10 = target;
+  startJob(DoseTare);
+}
+
+void pollButton() {
+  const bool reading = digitalRead(PIN_BTN);
+  const uint32_t now = millis();
+  if (g_dose || g_job != Reading) {
+    // A press begun during a dose cannot become a delayed tare on release.
+    btn_stable = btn_lastReading = reading;
+    btn_lastDebounce = now;
+    btn_pressed = false;
     return;
   }
+  if (reading != btn_lastReading) {
+    btn_lastReading = reading;
+    btn_lastDebounce = now;
+  }
+  if (now - btn_lastDebounce < BTN_DEBOUNCE_MS) return;
+  if (reading != btn_stable) {
+    btn_stable = reading;
+    if (reading == LOW) {
+      btn_pressed = true;
+      btn_pressStart = now;
+      btn_longFired = false;
+    } else {
+      if (btn_pressed && !btn_longFired)
+        startJob(g_mode == MODE_CAL_WAIT_WEIGHT ? CalCapture : ButtonTare);
+      btn_pressed = false;
+    }
+  }
+  if (btn_pressed && !btn_longFired && now - btn_pressStart >= BTN_LONG_MS) {
+    btn_longFired = true;
+    startJob(CalTare);
+  }
+}
 
-  Serial.println(F("Capturing calibration weight..."));
-
-  long avg = hx_read_average_withScan(32);
-  long delta = avg - g_tareOffset;
-
-  if (delta != 0) {
-    g_scale = (float)delta / CAL_WEIGHT_G;
-
-    Serial.print(F("New scale factor: "));
-    Serial.println(g_scale, 6);
-
+void finishJob() {
+  const Job job = g_job;
+  const long average = long(g_sum / g_count);
+  g_job = Reading;
+  if (job == CalCapture) {
+    const long delta = average - g_tareOffset;
+    if (!delta) { failSensor(); return; }
+    g_scale = float(delta) / CAL_WEIGHT_G;
     eepromSaveScaleOnly();
   } else {
-    Serial.println(F("Calibration failed: delta=0"));
+    g_tareOffset = average;
   }
+  g_beeping = true;
+  g_beepStart = millis();
+  digitalWrite(PIN_BUZZER, HIGH);
+  if (job == CalTare) {
+    enterCal();
+    Serial.println(F("Place 500 g and short-press to confirm."));
+  } else {
+    enterReading(0);
+    if (job == ButtonTare || kScaleDebugLog) Serial.println(F("Tare complete."));
+  }
+}
 
-  g_filterAccum = 0.0f;
-  g_filterCount = 0;
+void updateWeight(float grams) {
+  if (!isfinite(grams)) { failSensor(); return; }
+  const bool over = grams > 999.0f;
+  const bool under = grams < -0.2f;  // Same near-zero tolerance as the Mega.
+  if (grams < 0) grams = 0;
+  if (over) grams = 999.0f;
+  g_weight_x10 = uint16_t(grams * 10.0f + 0.5f);
+  ++g_sample;  // Also advance on identical, independently measured weights.
+  if (g_dose) {
+    g_flags |= scale_v2::Valid;
+    if (over) g_flags |= scale_v2::Over;
+    if (under) g_flags |= scale_v2::Under;
+    if (g_weight_x10 >= g_targetX10) {
+      g_flags |= scale_v2::Hit;
+      setRedLED(true);
+    }
+  }
+  publish();
+  g_overflowDisplay = over;
+  if (g_mode == MODE_READING) {
+    if (over) display_showHI();
+    else display_formatFromValue(grams);
+    if (fabsf(grams - g_lastSignificant) >= MAJOR_CHANGE_G) {
+      g_lastSignificant = grams;
+      g_lastChangeMs = millis();
+    }
+  }
+}
 
-  g_hxReadyFlag = false;
-
-  attachInterrupt(
-    digitalPinToInterrupt(PIN_DOUT),
-    hx_dataReadyISR,
-    FALLING
-  );
-
-  float val;
-  noInterrupts();
-  val = g_units_shared;
-  interrupts();
-
-  enterReading(val);
+void serviceSensor() {
+  if (g_failed || (g_job == Reading && g_mode == MODE_CAL_WAIT_WEIGHT)) return;
+  const uint32_t now = millis();
+  if (now - g_lastConversion >= 250 || (g_job != Reading && now - g_jobStarted >= 4000)) {
+    failSensor();
+    return;
+  }
+  if (digitalRead(PIN_DOUT) != LOW) return;
+  long raw;
+  if (!readConversion(raw)) { failSensor(); return; }
+  g_lastConversion = millis();
+  if (g_job != Reading) {
+    g_sum += raw;
+    if (++g_count >= (g_job == CalCapture ? 32 : 20)) finishJob();
+    return;
+  }
+  g_filterAccum += (raw - g_tareOffset) / g_scale;
+  if (++g_filterCount >= FILTER_WINDOW) {
+    updateWeight(g_filterAccum / g_filterCount);
+    g_filterCount = 0;
+    g_filterAccum = 0;
+  }
 }
 
 void setup() {
@@ -692,254 +566,35 @@ void setup() {
   digitalWrite(PIN_BUZZER, LOW);
 
   Serial.begin(115200);
-  delay(200);
+  const uint8_t cause = RSTCTRL.RSTFR;
+  RSTCTRL.RSTFR = cause;
+  Serial.print(F("RSTFR="));
+  Serial.println(cause);
+  _PROTECTED_WRITE(WDT.CTRLA, WDT_PERIOD_512CLK_gc);
 
   Wire.begin(I2C_ADDR);
   Wire.onReceive(onI2CReceive);
   Wire.onRequest(onI2CRequest);
 
-  if (eepromLoadScaleOnly()) {
-    Serial.println(F("EEPROM OK. Will TARE at startup."));
-  } else {
-    Serial.println(F("EEPROM invalid/empty. Will TARE at startup."));
-  }
-
-  doStartupTare();
-
-  attachInterrupt(
-    digitalPinToInterrupt(PIN_DOUT),
-    hx_dataReadyISR,
-    FALLING
-  );
-
-  Serial.println(
-    F("Ready. In READING after startup TARE. "
-      "I2C 'R'+target_x10 will TARE then arm target.")
-  );
+  if (!eepromLoadScaleOnly()) Serial.println(F("Using default scale factor."));
+  startJob(StartupTare);
 }
 
 void loop() {
+  static uint32_t lastFeed;
+  const uint32_t now = millis();
+  if (now != lastFeed) { lastFeed = now; wdt_reset(); }
+  if (g_beeping && now - g_beepStart >= BUZZER_ON_MS) stopBeep();
   display_scanStep();
+  serviceRequests();
   pollButton();
-
-  if (g_i2cCmdPending && g_mode != MODE_CAL_WAIT_WEIGHT) {
-    noInterrupts();
-    g_i2cCmdPending = false;
-    uint16_t tx10 = g_i2cPendingTargetX10;
-    interrupts();
-
-    g_displayEnabled = true;
-    display_showSET();
-
-    detachInterrupt(digitalPinToInterrupt(PIN_DOUT));
-
-    long t = hx_read_average_withScan(20);
-    g_tareOffset = t;
-    g_hxReadyFlag = false;
-
-    attachInterrupt(
-      digitalPinToInterrupt(PIN_DOUT),
-      hx_dataReadyISR,
-      FALLING
-    );
-
-    g_filterAccum = 0.0f;
-    g_filterCount = 0;
-    g_buzzerUntilMs = millis() + BUZZER_ON_MS;
-
-    if (kScaleDebugLog) Serial.println(F("Tare done (I2C 'R')."));
-    setRedLED(false);
-    g_overflowDisplay = false;
-
-    float val;
-    noInterrupts();
-    val = g_units_shared;
-    interrupts();
-
-    enterReading(val);
-    armTarget(tx10);
-  }
-
-  if (g_mode == MODE_CAL_WAIT_WEIGHT) {
-  } else {
-    if (g_hxReadyFlag) {
-      g_hxReadyFlag = false;
-
-      if (!digitalRead(PIN_DOUT)) {
-        long raw = hx_read_now_assuming_ready();
-        float candidate = (raw - g_tareOffset) / g_scale;
-
-        g_filterAccum += candidate;
-        g_filterCount++;
-
-        if (g_filterCount >= FILTER_WINDOW) {
-          float av = g_filterAccum / g_filterCount;
-          g_filterAccum = 0.0f;
-          g_filterCount = 0;
-
-          bool overflowNow = (av > 999.0f);
-
-          if (av < 0.0f) {
-            av = 0.0f;
-          }
-
-          if (av > 999.0f) {
-            av = 999.0f;
-          }
-
-          if (!g_units_init) {
-            noInterrupts();
-
-            g_units_shared = av;
-            g_weight_x10 =
-              (uint16_t)min(9990L, (long)(av * 10.0f + 0.5f));
-            g_overflowDisplay = overflowNow;
-
-            interrupts();
-
-            g_units_init = true;
-
-            if (g_mode == MODE_READING &&
-                fabsf(av - g_lastSignificant) >= MAJOR_CHANGE_G) {
-              g_lastSignificant = av;
-              g_lastChangeMs = millis();
-            } else if (g_mode == MODE_READING) {
-              g_lastChangeMs = millis();
-            }
-          } else {
-            float prev;
-
-            noInterrupts();
-            prev = g_units_shared;
-            interrupts();
-
-            if (fabsf(av - prev) >= DEAD_BAND_G ||
-                overflowNow != g_overflowDisplay) {
-              noInterrupts();
-
-              g_units_shared = av;
-              g_weight_x10 =
-                (uint16_t)min(9990L, (long)(av * 10.0f + 0.5f));
-              g_overflowDisplay = overflowNow;
-
-              interrupts();
-
-              if (g_mode == MODE_READING &&
-                  fabsf(av - g_lastSignificant) >= MAJOR_CHANGE_G) {
-                g_lastSignificant = av;
-                g_lastChangeMs = millis();
-              }
-            }
-          }
-        }
-      }
-    }
-
-    float val;
-
-    noInterrupts();
-    val = g_units_shared;
-    interrupts();
-
-    checkTargetHitOnUpdate(val);
-
-    if (g_mode == MODE_READING) {
-      bool of;
-
-      noInterrupts();
-      of = g_overflowDisplay;
-      interrupts();
-
-      if (of) {
-        display_showHI();
-      } else {
-        float av = val;
-
-        noInterrupts();
-
-        if (av >= 100.0f) {
-          long iv = (long)(av + 0.5f);
-
-          if (iv > 999) {
-            iv = 999;
-          }
-
-          uint8_t d0 = (iv / 100) % 10;
-          uint8_t d1 = (iv / 10) % 10;
-          uint8_t d2 = iv % 10;
-
-          g_glyph[0] = DIGIT_GLYPH[d0];
-          g_glyph[1] = DIGIT_GLYPH[d1];
-          g_glyph[2] = DIGIT_GLYPH[d2];
-
-          g_dp[0] = g_dp[1] = g_dp[2] = false;
-        } else {
-          long scaled = (long)(av * 10.0f + 0.5f);
-
-          if (scaled >= 1000) {
-            long iv = 100;
-            uint8_t d0 = (iv / 100) % 10;
-            uint8_t d1 = (iv / 10) % 10;
-            uint8_t d2 = iv % 10;
-
-            g_glyph[0] = DIGIT_GLYPH[d0];
-            g_glyph[1] = DIGIT_GLYPH[d1];
-            g_glyph[2] = DIGIT_GLYPH[d2];
-
-            g_dp[0] = g_dp[1] = g_dp[2] = false;
-          } else {
-            uint8_t d2 = scaled % 10;
-            uint8_t d1 = (scaled / 10) % 10;
-            uint8_t d0 = (scaled / 100) % 10;
-
-            g_glyph[0] =
-              (d0 == 0) ? GLYPH_BLANK : DIGIT_GLYPH[d0];
-            g_glyph[1] = DIGIT_GLYPH[d1];
-            g_glyph[2] = DIGIT_GLYPH[d2];
-
-            g_dp[0] = false;
-            g_dp[1] = true;
-            g_dp[2] = false;
-          }
-        }
-
-        interrupts();
-      }
-
-      if (millis() - g_lastChangeMs >= INACTIVITY_MS) {
-        enterIdle();
-      }
-    } else if (g_mode == MODE_IDLE) {
-    }
-
-    uint32_t now = millis();
-
-    if (kScaleDebugLog && now - g_lastPrintMs >= 200) {
-      g_lastPrintMs = now;
-
-      Serial.print(F("mode="));
-      Serial.print((int)g_mode);
-
-      Serial.print(F(" val="));
-      Serial.print(val, 3);
-
-      Serial.print(F(" overflow="));
-      Serial.print((int)g_overflowDisplay);
-
-      Serial.print(F(" targetActive="));
-      Serial.print((int)g_targetActive);
-
-      Serial.print(F(" targetX10="));
-      Serial.print((unsigned)g_targetX10);
-
-      Serial.print(F(" hitLatched="));
-      Serial.println((int)g_targetHitLatched);
-    }
-
-    if (g_buzzerUntilMs && (long)(now - g_buzzerUntilMs) < 0) {
-      digitalWrite(PIN_BUZZER, HIGH);
-    } else {
-      digitalWrite(PIN_BUZZER, LOW);
-    }
+  serviceSensor();
+  if (g_job == Reading && !g_failed && g_mode == MODE_READING &&
+      millis() - g_lastChangeMs >= INACTIVITY_MS) enterIdle();
+  if (kScaleDebugLog && now - g_lastPrintMs >= 200) {
+    g_lastPrintMs = now;
+    Serial.print(F("weight_x10=")); Serial.print(g_weight_x10);
+    Serial.print(F(" sample=")); Serial.print(g_sample);
+    Serial.print(F(" flags=")); Serial.println(g_flags);
   }
 }

@@ -34,10 +34,10 @@ size_t processModbus(const uint8_t* data, size_t size, uint8_t* response,
   if (size < 13) return exception(response, data[1], 3);
   const uint16_t readStart = word(data + 2), readQty = word(data + 4);
   const uint16_t writeStart = word(data + 6), writeQty = word(data + 8);
-  if (!readQty || readQty > 11 || writeQty < 2 || writeQty > 7 ||
+  if (!readQty || readQty > 13 || writeQty < 2 || writeQty > 7 ||
       data[10] != 2 * writeQty || size != size_t(13 + 2 * writeQty))
     return exception(response, data[1], 3);
-  if (readStart < 0x100 || uint32_t(readStart) + readQty > 0x10B || writeStart != 0)
+  if (readStart < 0x100 || uint32_t(readStart) + readQty > 0x10D || writeStart != 0)
     return exception(response, data[1], 2);
   if (capacity < size_t(5 + 2 * readQty)) return 0;
 
@@ -65,9 +65,11 @@ size_t processModbus(const uint8_t* data, size_t size, uint8_t* response,
   } else if (c.opcode == Rinse) {
     c.durationX10 = word(data + 15);
   }
-  const Error error = controller.execute(c);
-  uint16_t regs[11];
+  const Error error = controller.execute(c, true);
+  uint16_t regs[13];
   controller.result(error, c.seq, regs);
+  regs[11] = controller.nextId();
+  regs[12] = controller.lastModbusId();
   response[0] = kSlaveId;
   response[1] = 0x17;
   response[2] = readQty * 2;

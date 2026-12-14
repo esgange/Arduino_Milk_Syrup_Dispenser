@@ -7,6 +7,13 @@ Keep its companion files in the same folder. At startup it prints the command gu
 and boot status over USB at 115200 baud. See the [USB guide](motor_board_controller_2/USB_TESTING.md)
 and the [standalone Arduino IDE export](standalone/README.md).
 
+**Upgrade the boards together.** Mega firmware `0x0300` requires the new
+[scale firmware](dispenser_slave_scale_feedback/README.md) on both Nano Every
+boards for dispensing. The [reference master](rtu_master_tcp_slave_translator/README.md)
+also changed. Older Modbus masters sending start sequence zero are rejected.
+See the [upgrade and recovery checklist](motor_board_controller_2/RELIABILITY.md).
+USB command syntax and the 500 g calibration procedure remain unchanged.
+
 **Manual buttons share the speed relay.** With healthy inputs and no commands,
 the Mega selects HIGH on D23 from 0.5 s to 20 s after startup. It leaves all
 motor and rinser enables off. A held button can run a motor independently of
@@ -20,7 +27,7 @@ The [December Mega serial observations](motor_board_controller_2/BOARD-REFERENCE
 show a different console from this build and the [November upload](motor_board_controller_2/UPLOAD-20261105.md).
 Run `make test` for host regression tests and `make compile` for the Mega build; see the [build instructions](motor_board_controller_2/README.md#build-and-tests) for tool setup.
 
-The [scale firmware](dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino) is shared by both controllers.
+The current scale firmware is incompatible with the legacy three-byte controller.
 The [original four sketches](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/tree/9d6420103e18c97ad0af7508a2139b955e76a568) remain available in Git history.
 The following instructions apply only to the legacy system.
 

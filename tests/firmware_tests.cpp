@@ -1,0 +1,120 @@
+// Run both production loops together, with separate GPIO and EEPROM.
+#include <Arduino.h>
+#include <EEPROM.h>
+#include <Wire.h>
+#include "Controller.h"
+#define __AVR_ATmega2560__ 1
+bool pins[100] = {};
+unsigned starts = 0;
+int digitalRead(int pin) { return pin == mbc2::kFaultPin; }
+void digitalWrite(int pin, int level) {
+  for (auto motor : mbc2::kMotorPins)
+    if (pin == motor && level) ++starts;
+  pins[pin] = level;
+}
+#include "../motor_board_controller_2/motor_board_controller_2.ino"
+
+namespace nano {
+EEPROMClass EEPROM;
+bool clockHigh, ready, button, beep;
+int pulses, grams;
+void digitalWrite(int pin, int value) {
+  if (pin == A0) beep = value;
+  if (pin == A3) {
+    clockHigh = value;
+    if (value && ++pulses == 25) ready = false;
+  }
+}
+int digitalRead(int pin) {
+  if (pin == A1) return !button;
+  assert(pin == A2);
+  if (!ready) return HIGH;
+  if (!clockHigh) return LOW;
+  assert(pulses >= 1 && pulses <= 24);
+  const uint32_t raw = 1000000 - grams * 420;
+  return (raw >> (24 - pulses)) & 1;
+}
+#include "../dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino"
+}
+
+void step(unsigned ms, bool sensor = true, bool scaleLoop = true) {
+  while (ms--) {
+    ++now;
+    if (sensor && now % 13 == 0) { nano::ready = true; nano::pulses = 0; }
+    if (scaleLoop) nano::loop();
+    loop();
+  }
+}
+
+void start(int target = 100) {
+  Serial.send("dispense Sauce15 " + std::to_string(target) + " 50 50 15\n");
+  step(10);
+  assert(controller.phase() == Phase::Taring && nano::g_dose != 0);
+}
+void clear() {
+  Serial.send("clear\n"); step(100);
+  assert(!controller.busy() && controller.fault() == None && !nano::g_dose);
+  nano::grams = 0;
+}
+void checkStopped() {
+  assert(!pins[31] && controller.fault() == ScaleFault);
+}
+int main() {
+  now = UINT32_MAX - 1000;
+  nano::setup(); setup(); step(700);
+  assert(pins[23] && !starts);
+  // A malformed write never leaves unread bytes or arms the next dose.
+  uint8_t b[8] = {scale_v2::Version, 'A', 1, 0, 1, 0, 0, 0};
+  b[6] = scale_v2::crc(b, 6);
+  Wire.beginTransmission(0x2B); Wire.write(b, 8); Wire.endTransmission();
+  b[6] ^= 1;
+  Wire.beginTransmission(0x2B); Wire.write(b, 7); Wire.endTransmission();
+  step(10); assert(!nano::g_dose);
+  start(); step(3500);
+  assert(pins[31] && pins[23] && starts == 1);
+  nano::button = true; step(3200); nano::button = false; step(100);
+  assert(nano::g_job == nano::Reading && nano::g_dose && pins[31]);
+  nano::grams = 60; step(200);
+  assert(!pins[31] && pins[23]);
+  step(600); assert(pins[31] && !pins[23] && starts == 2);
+  nano::grams = 100; step(850);
+  assert(!pins[31] && !nano::g_dose && !controller.busy() && controller.fault() == None);
+  // Previous target and hit must not leak into a smaller new dispense.
+  nano::grams = 0; start(50); step(3600); assert(pins[31]);
+  Serial.send("abort\n"); step(20);
+  assert(controller.fault() == Aborted && !nano::g_dose && !pins[31]);
+  clear();
+  start(); step(400, false); checkStopped(); clear();  // DOUT never ready during tare
+  start(); step(3600); assert(pins[31]);
+  step(300, false, false); checkStopped(); clear();  // ISR answers from a frozen loop
+  start(); step(3600); nano::grams = 60; step(180); assert(!pins[31]);
+  const unsigned stopped = starts;
+  step(700, false, false); assert(stopped == starts); checkStopped(); clear();
+  start(999); step(3600); nano::grams = 1100; step(200); checkStopped(); clear();
+  start(); step(3600); nano::grams = -10; step(200); checkStopped(); clear();
+  start(); Wire.corrupt = true; step(100); checkStopped(); Wire.corrupt = false; clear();
+  start(); Wire.legacy = true; step(100); checkStopped(); Wire.legacy = false; clear();
+  nano::enterCal();
+  Serial.send("dispense Sauce15 100 50 50 10\n"); step(200);
+  checkStopped(); assert(nano::g_mode == nano::MODE_CAL_WAIT_WEIGHT && !nano::g_dose);
+  nano::startJob(nano::CalTare); step(400);
+  nano::grams = -500; nano::startJob(nano::CalCapture); step(500);
+  assert(nano::g_scale == -420);
+  nano::g_scale = 1;
+  assert(nano::eepromLoadScaleOnly() && nano::g_scale == -420);
+  step(150); assert(nano::g_weight_x10 == 5000);
+  assert(!nano::beep); now += 0x80000000UL; step(1); assert(!nano::beep);
+  clear();
+  Serial.send("trigger Sauce15 5\n"); step(160); assert(pins[31]);
+  Serial.send(std::string(63, 'x')); step(2);
+  assert(!pins[31] && controller.fault() == LinkFault);
+  Serial.send("rinse 1\n"); step(50); assert(!pins[49]);
+  clear();
+  // RS-485 completion bit stuck low. Release DE, stop and service a waiting USB abort.
+  Serial.send("rinse 5\n"); step(180); assert(pins[49]);
+  transmitting = true; txStarted = now; UCSR1A = 0; pins[17] = true;
+  Serial.send("abort\n"); step(90);
+  assert(!pins[49] && !pins[17] && !transmitting && !Serial.available());
+  assert(controller.fault() == LinkFault);
+  puts("PASS: integrated Mega/Nano GPIO, Wire, HX711, button, calibration and serial faults");
+}

@@ -1,6 +1,6 @@
 # Modbus Master + USB CLI (Reference)
 
-Nano Every firmware that drives both slaves on one RS-485 bus and provides a USB CLI for testing/operation. Uses Modbus RTU function 0x17 with background polling and graceful salvage when start replies are lost.
+Nano Every firmware that drives both slaves on one RS-485 bus and provides a USB CLI for testing/operation. Uses Modbus RTU function 0x17 with background polling. Dispenser starts require Mega firmware 0x0300.
 
 ## Bus
 - RS-485 on Serial1, 19200 8N1
@@ -11,8 +11,9 @@ Nano Every firmware that drives both slaves on one RS-485 bus and provides a USB
 - Cleaner: slave ID 2 (see steam wand README)
 
 ## Behavior
-- Non-blocking: start commands log once, then STATUS is polled ~150 ms until completion.
-- If a start reply CRC/timeout occurs but the slave shows `ACTIVE` on STATUS, the master treats the command as accepted (salvage path).
+- The master requests status before each dispenser start. It uses register 0x010B as the sequence and checks the accepted ID at 0x010C on each poll. The boot status probe ends manual startup HIGH on the Mega.
+- A lost or inconsistent dispenser reply leaves the outcome unknown. The master blocks new dispenser starts in that session until a successful `d.clear`. Inspect delivery first. It never treats another active command as confirmation and never resends a start. The cleaner protocol remains unchanged.
+- Submit one newline-terminated USB command at a time. An incomplete line expires after two seconds.
 - `abort` requests can be issued while an op is pending.
 - RS-485 timing: pre/post TX guards around DE/RE to avoid header corruption; RX is purged before each transaction.
 
@@ -25,7 +26,7 @@ Nano Every firmware that drives both slaves on one RS-485 bus and provides a USB
   `c.status`, `c.clear`, `c.abort`, `c.off`,  
   `c.init <seconds>`, `c.froth <targetC> <timeout_s>`,  
   `c.clean <tValve_s> <tSteam_s> <tStandby_s>`
-- Motor tokens: `Milk1..Milk8` (`m1..m8`) map to IDs 11–18; `Sauce1..Sauce15` (`s1..s15`) map to IDs 21–35; numeric IDs accepted.
+- Motor tokens: `Milk1..Milk7` (`m1..m7`) map to IDs 11–17; `Sauce1..Sauce15` (`s1..s15`) map to IDs 21–35; numeric IDs accepted.
 
 ## Notes
 - RESULT block from slaves is printed briefly on replies (`result=..., error=..., status=...`).
