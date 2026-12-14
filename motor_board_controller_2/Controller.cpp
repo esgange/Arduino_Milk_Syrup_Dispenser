@@ -71,6 +71,9 @@ void Controller::begin() {
   fault_ = None;
   healthy_ = qualified_ = false;
   started_ = runStarted_ = haveSample_ = scaleArmed_ = false;
+  tareAcknowledged_ = false;
+  scaleIssue_ = ScaleIssue::None;
+  orphanDose_[0] = orphanDose_[1] = false;
   channel_ = scale_ = 0;
   operation_ = weight_ = 0;
   elapsedMs_ = 0;
@@ -169,6 +172,34 @@ Error Controller::testBeep() {
   return None;
 }
 
+void Controller::scaleStatus(ScaleState (&states)[2]) {
+  states[0] = states[1] = ScaleState::Unchecked;
+  if (busy() || scaleArmed_) {
+    // Only the regular dose poll may read a scale during an operation.
+    if (busy() && operation_ == Dispense) {
+      states[scale_ - 1] = !tareAcknowledged_ ? ScaleState::Waiting :
+                           !haveSample_ ? ScaleState::Taring : ScaleState::Ready;
+    }
+    return;
+  }
+  // One read per address, never an arm, tare, cancellation or fault clear.
+  for (uint8_t i = 0; i < 2; ++i) {
+    // A Nano treats reads as a keepalive. If a prior dose survived a Mega
+    // reset, allow its 1 s expiry even under continuous USB status polling.
+    if (orphanDose_[i] && hw_.nowMs() - orphanSeenAt_[i] < 1200) continue;
+    orphanDose_[i] = false;
+    ScaleSample sample = {};
+    states[i] = hw_.readScale(i + 1, sample);
+    if (states[i] != ScaleState::Online) continue;
+    if (sample.dose) {
+      orphanDose_[i] = true;
+      orphanSeenAt_[i] = hw_.nowMs();
+    }
+    if (sample.flags & scale_v2::Failure) states[i] = ScaleState::SensorFault;
+    else if (sample.dose) states[i] = ScaleState::InUse;
+  }
+}
+
 Error Controller::execute(const Command& c, bool modbus) {
   // ABORT must not service a due pending start first, even for a single pulse.
   if (c.opcode == Abort) {
@@ -195,6 +226,7 @@ Error Controller::execute(const Command& c, bool modbus) {
     lastModbusId_ = 0;
     if (fault_ != None) buzzer_.play(2, Buzzer::Short);
     fault_ = None;
+    scaleIssue_ = ScaleIssue::None;
     phase_ = Phase::Idle;
     channel_ = scale_ = 0;
     weight_ = 0;
@@ -242,9 +274,14 @@ Error Controller::execute(const Command& c, bool modbus) {
     const uint16_t offset = c.softPctX10 < 500 ? (500 - c.softPctX10 + 100) / 200 : 0;
     stopAt_ = c.targetX10 > offset ? c.targetX10 - offset : 1;
     phase_ = Phase::Taring;
+    orphanDose_[scale_ - 1] = false;
+    tareAcknowledged_ = false;
     haveSample_ = false;
     scaleArmed_ = true;
-    if (!hw_.armScale(scale_, dose_, c.targetX10)) { latch(ScaleFault); return fault_; }
+    if (!hw_.armScale(scale_, dose_, c.targetX10)) {
+      failScale(ScaleIssue::TareRequest);
+      return fault_;
+    }
     // A bounded I2C call may advance time or coincide with a physical fault.
     if (!checkInputs() || deadline()) return fault_;
   } else {
@@ -263,7 +300,8 @@ bool Controller::deadline() {
       ((phase_ == Phase::Taring && now - startedAt_ >= kTareDeadlineMs) ||
        (phase_ != Phase::Taring && now - lastPoll_ >= kScaleReadDeadlineMs) ||
        (haveSample_ && now - lastFresh_ >= kSampleDeadlineMs))) {
-    latch(ScaleFault);
+    failScale(phase_ == Phase::Taring && now - startedAt_ >= kTareDeadlineMs ?
+              ScaleIssue::TareTimeout : ScaleIssue::Stale);
     return true;
   }
   if (operation_ != Dispense) {
@@ -301,30 +339,32 @@ void Controller::releaseScale() {
   hw_.cancelScale(scale_, dose_);  // Best effort. The Nano also expires its session.
 }
 
+bool Controller::failScale(ScaleIssue issue) {
+  scaleIssue_ = issue;
+  latch(ScaleFault);
+  return false;
+}
+
 bool Controller::pollScale(bool& fresh) {
   ScaleSample sample = {};
-  const bool ok = hw_.readScale(scale_, sample);
+  const ScaleState reply = hw_.readScale(scale_, sample);
   // A reply that *finishes* late must not renew either deadline.
   if (!checkInputs() || deadline()) return false;
-  if (!ok || sample.dose != dose_ || sample.weightX10 > kMaxTargetX10) {
-    latch(ScaleFault);
-    return false;
-  }
+  if (reply != ScaleState::Online) return failScale(ScaleIssue::Read);
+  if (sample.dose != dose_) return failScale(ScaleIssue::DoseMismatch);
+  if (sample.weightX10 > kMaxTargetX10) return failScale(ScaleIssue::Measurement);
+  tareAcknowledged_ = true;
   lastPoll_ = hw_.nowMs();
   if (sample.flags == 0 && phase_ == Phase::Taring && !haveSample_) return true;
-  if ((sample.flags & ~scale_v2::Hit) != scale_v2::Valid) {
-    latch(ScaleFault);
-    return false;
-  }
+  if ((sample.flags & ~scale_v2::Hit) != scale_v2::Valid)
+    return failScale(ScaleIssue::Measurement);
   const uint16_t delta = sample.number - sampleNo_;
   if (haveSample_ && delta == 0) {
-    if (sample.weightX10 != weight_ || sample.flags != sampleFlags_) {
-      latch(ScaleFault);
-      return false;
-    }
+    if (sample.weightX10 != weight_ || sample.flags != sampleFlags_)
+      return failScale(ScaleIssue::Measurement);
     return true;
   }
-  if (haveSample_ && delta >= 0x8000) { latch(ScaleFault); return false; }
+  if (haveSample_ && delta >= 0x8000) return failScale(ScaleIssue::Stale);
   haveSample_ = fresh = true;
   sampleNo_ = sample.number;
   sampleFlags_ = sample.flags;
@@ -332,14 +372,13 @@ bool Controller::pollScale(bool& fresh) {
   weight_ = sample.weightX10;
   const bool hit = (sample.flags & scale_v2::Hit) || weight_ >= stopAt_;
   if (phase_ == Phase::Taring) {
-    if (hit) { latch(ScaleFault); return false; }
-    if (lastPoll_ - startedAt_ >= kTareMinimumMs) {
-      zeros_ = weight_ <= kTareToleranceX10 ? zeros_ + 1 : 0;
-      if (zeros_ >= kTareZeroSamples) switchRail(slowAt_ != 0);
-    }
+    // The selected Nano publishes Ready + Healthy only after its tare and
+    // first filtered reading. Count distinct near-zero samples immediately.
+    if (hit) return failScale(ScaleIssue::Zero);
+    zeros_ = weight_ <= kTareToleranceX10 ? zeros_ + 1 : 0;
+    if (zeros_ >= kTareZeroSamples) switchRail(slowAt_ != 0);
   } else if (!runStarted_ && (hit || weight_ > kTareToleranceX10)) {
-    latch(ScaleFault);
-    return false;
+    return failScale(ScaleIssue::Zero);
   } else if (phase_ != Phase::Finishing && hit) {
     hw_.outputsOff();
     phase_ = Phase::Finishing;

@@ -29,7 +29,7 @@ NUMERIC_FIELDS = ("rc", "error", "status", "phase", "channel", "scale",
                   "weight_x10", "elapsed_x10", "commissioned", "usb")
 HELP = """Commands (one at a time):
   list                              show motor names and channels
-  status                            show controller state and last recorded weight
+  status                            show controller, scales and last recorded weight
   beep                              test the idle Mega buzzer with one short beep
   clear                             clear recovered faults; never starts a motor
   abort                             stop and latch Aborted
@@ -165,6 +165,10 @@ def describe(response):
         fields.append(f"elapsed {r['elapsed_x10'] / 10:.1f} s")
     if r["error"]:
         fields.append(f"error {ERRORS[r['error']]} ({r['error']})")
+    for name in ("sauce", "milk"):
+        state = r.get(name + "_scale")
+        if state:
+            fields.append(f"{name.title()} scale={state.replace('_', ' ')}")
     if not r["commissioned"]:
         fields.append("motor commands locked")
     return " | ".join(fields)

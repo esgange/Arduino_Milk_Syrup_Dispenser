@@ -68,22 +68,25 @@ class MegaHardware : public Hardware {
   void cancelScale(uint8_t scale, uint16_t dose) override {
     sendScale(scale, scale_v2::Cancel, dose, 0);
   }
-  bool readScale(uint8_t scale, ScaleSample& sample) override {
-    if (scale < 1 || scale > 2) return false;
+  ScaleState readScale(uint8_t scale, ScaleSample& sample) override {
+    if (scale < 1 || scale > 2) return ScaleState::Unchecked;
     uint8_t bytes[scale_v2::ReplySize];
     Wire.clearWireTimeoutFlag();
     const uint8_t count = Wire.requestFrom(kScaleAddresses[scale - 1], scale_v2::ReplySize);
-    if (count != sizeof(bytes) || Wire.getWireTimeoutFlag() || Wire.available() != count) {
+    const bool timeout = Wire.getWireTimeoutFlag();
+    if (count != sizeof(bytes) || timeout || Wire.available() != count) {
       while (Wire.available()) Wire.read();
-      return false;
+      if (timeout) return ScaleState::BusTimeout;
+      return count ? ScaleState::InvalidReply : ScaleState::NoReply;
     }
     for (uint8_t& b : bytes) b = Wire.read();
-    if (bytes[0] != scale_v2::Version || bytes[8] != scale_v2::crc(bytes, 8)) return false;
+    if (bytes[0] != scale_v2::Version || bytes[8] != scale_v2::crc(bytes, 8))
+      return ScaleState::InvalidReply;
     sample.flags = bytes[1];
     sample.dose = scale_v2::get16(bytes + 2);
     sample.number = scale_v2::get16(bytes + 4);
     sample.weightX10 = scale_v2::get16(bytes + 6);
-    return true;
+    return ScaleState::Online;
   }
 };
 

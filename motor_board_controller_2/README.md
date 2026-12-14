@@ -153,11 +153,11 @@ one second will still time out.
 - At startup of an operation the controller holds the motor OFF for 100 ms, selects the supply and waits 50 ms for the relay before starting the motor. The HIGH to LOW transition during dispensing uses a longer rest as described below. These bench timings still need physical verification.
 - `kHighRailRelayLevel = true` retains the old assumption that D23 HIGH selects raw 24 V. Confirm contact polarity on the physical relay before enabling outputs; change this setting if needed. LOW is the existing LM2596 rail, intended approximately 7.5–12 V, with no hardware adjustment made here.
 - Trigger defaults to LOW. `speed` selects HIGH. Rinse selects HIGH. A trigger or rinse that has not started within 1 s of acceptance latches Timeout (5), even during serial traffic. The requested 0.1–600.0 s duration counts actual output-on time after relay settling.
-- Dispense tares/arms the selected scale while all motors are OFF. After at least 3 s it requires three distinct, healthy post-tare samples within 0.2 g of zero and below the stop threshold for the current dose ID. No valid tare by 5 s faults. Both motor starts require a new sample after relay settling.
+- Dispense requests a tare only from the selected scale (Sauce `0x2B` or Milk `0x2A`). The Nano averages 20 conversions, then reports ready and healthy with fresh filtered readings for this dose ID. The Mega keeps all motors off until three distinct readings are within 0.2 g of zero and below the stop threshold. Relay sequencing then starts immediately. The tare deadline is 5 s. Initial start and LOW restart each require a new sample after relay settling.
 - Dispense starts HIGH unless the slowdown threshold rounds to zero, including `slowPct=0`, which starts LOW. Targets must be positive and at most 999.0 g.
 - At `target * slowPct / 100`, a running HIGH motor turns OFF for **500 ms** before the relay selects LOW. The motor stays OFF for another 50 ms while the relay settles, so the earliest LOW restart is 550 ms after stopping. Scale polling, fault checks, abort and the original timeout remain active. Reaching the cutoff or receiving a scale hit during either wait cancels the restart and enters finishing.
 - `softPct` keeps the legacy *implemented* viscosity curve: early offset = `max(0, 0.25 - 0.005 * softPct)` grams, rounded to 0.1 g (0–0.3 g). The old README's “1.5 g” statement was incorrect. A target/soft threshold or scale hit stops the output; after 500 ms settling the operation completes, even if final weight is slightly below target. There is **no automatic top-up**. Recalibrate recipes and check reported final weight.
-- Dispense timeout is strict: 1–600 integer seconds from command acceptance, including tare and relay delays. Use more than about 3.3 s to allow a normal start. Timeout stops and latches; the old 3-second extra-dose retry is removed.
+- Dispense timeout is strict: 1–600 integer seconds from command acceptance, including tare and relay delays. An expired timeout stops the operation and latches a fault. The controller never retries a dose automatically.
 - I2C uses 100 kHz, with Wire timeout/reset enabled (5 ms per timed wait). Reads are scheduled every 50 ms. Short/invalid/failed reads stop immediately on return. No read for 250 ms after tare stops dispensing, including when serial traffic starves polling. A repeated sample counter also trips ScaleFault after 250 ms, even if I²C still responds. Replies that finish after the deadline cannot refresh it.
 - USB output and RS-485 transmission are serviced without long blocking prints/flushes. Fault/deadline checks continue while transmitting. Both boards use watchdogs. Independent output shutdown and current monitoring require hardware.
 
@@ -190,7 +190,12 @@ A received `abort` still executes while the previous reply drains.
 Serial Monitor displays short replies such as `rinse accepted | duration=1.0 s`.
 Poll `status` to check progress, completion or a latched fault. An accepted
 command or a reset alone cannot confirm delivery. Weight is the most recent
-sample from the dose. The Mega never polls an idle scale for this display.
+sample from the dose. When idle or faulted, USB `status` checks each scale over I²C
+without requesting a tare. For example, `IDLE | speed=LOW | Sauce scale=online | Milk scale=no reply`
+means the Sauce board answered with a valid frame. The Milk board did
+not answer. An absent Milk scale does not prevent a Sauce dose. During a
+dose, `status` uses only the selected scale’s existing feedback. The Modbus
+status registers and polling behavior are unchanged.
 
 For scripts, prefix each command with `@` to get the structured USB v2
 reply, for example `@status`. The [Python console](../tools/dispenser_usb.py)

@@ -81,8 +81,9 @@ int main() {
   step(50); assert(!pins[A4]);
   assert(Serial.output.find("Manual speed=HIGH\r\n") != std::string::npos);
   Serial.send("status\n"); step(10);
-  assert(Serial.output.find("IDLE | speed=HIGH\r\n") != std::string::npos);
-  assert(pins[23] && !starts);
+  assert(Serial.output.find("IDLE | speed=HIGH | Sauce scale=online | Milk scale=no reply\r\n") != std::string::npos);
+  assert(pins[23] && !starts && Wire.reads[0] == 1 && Wire.reads[1] == 1);
+  assert(!Wire.writes[0] && !Wire.writes[1] && !nano::g_dose);
   Serial.send("beep\n"); step(1);
   assert(pins[A4] && pins[23] && !starts && !pins[49]);
   step(50);
@@ -95,7 +96,11 @@ int main() {
   b[6] ^= 1;
   Wire.beginTransmission(0x2B); Wire.write(b, 7); Wire.endTransmission();
   step(10); assert(!nano::g_dose);
-  start(); step(3500);
+  start(); step(100);
+  Serial.send("status\n"); step(10);
+  assert(Serial.output.find("Sauce scale=taring | Milk scale=not checked") != std::string::npos);
+  assert(!starts && Wire.reads[0] == 1 && Wire.reads[1] == 3 && !Wire.writes[0]);
+  step(840);
   assert(pins[31] && pins[23] && starts == 1 && !pins[A4]);
   nano::button = true; step(3200); nano::button = false; step(100);
   assert(nano::g_job == nano::Reading && nano::g_dose && pins[31]);
@@ -146,6 +151,35 @@ int main() {
   assert(controller.fault() == None);
   step(1); assert(controller.fault() == MotorFault);
   motorFaultInput = false; step(501); clear();
+  // A stale Nano session outlives the Mega reset. Status polling must let it expire.
+  b[6] = scale_v2::crc(b, 6);
+  Wire.beginTransmission(0x2B); Wire.write(b, 7); Wire.endTransmission();
+  step(10); assert(nano::g_dose == 1);
+  const unsigned before = starts, writes = Wire.writes[1];
+  for (int i = 0; i < 11; ++i) { Serial.send("status\n"); step(100); }
+  assert(Serial.output.find("Sauce scale=in use") != std::string::npos);
+  assert(!nano::g_dose && Wire.writes[1] == writes && starts == before);
+  step(150);
+  Wire.corrupt = true; Serial.send("status\n"); step(10); Wire.corrupt = false;
+  assert(Serial.output.find("Sauce scale=invalid reply") != std::string::npos);
+  Wire.timeout = true; Serial.send("status\n"); step(10); Wire.timeout = false;
+  assert(Serial.output.find("Sauce scale=bus timeout") != std::string::npos);
+  nano::failSensor(); Serial.send("status\n"); step(10);
+  assert(Serial.output.find("Sauce scale=sensor fault") != std::string::npos);
+  Wire.address = 0x2A;
+  Serial.send("dispense sauce4 100 90 98 20\n"); step(50);
+  assert(Serial.output.find("ScaleFault | Sauce scale tare request failed") != std::string::npos);
+  assert(!Wire.writes[0] && starts == before && !nano::g_dose);
+  Serial.send("status\n"); step(10);
+  assert(Serial.output.find("Sauce scale=no reply | Milk scale=sensor fault") != std::string::npos);
+  assert(controller.fault() == ScaleFault && !Wire.writes[0]);
+  clear();
+  const unsigned sauceReads = Wire.reads[1], sauceWrites = Wire.writes[1];
+  Serial.send("dispense milk1 100 90 98 20\n"); step(1000);
+  assert(pins[33] && nano::g_dose && Wire.writes[0] == 1);
+  assert(Wire.reads[1] == sauceReads && Wire.writes[1] == sauceWrites);
+  Serial.send("abort\n"); step(50); clear();
+  Wire.address = 0x2B;
   // RS-485 completion bit stuck low. Release DE, stop and service a waiting USB abort.
   Serial.send("rinse 5\n"); step(180); assert(pins[49]);
   transmitting = true; txStarted = now; UCSR1A = 0; pins[17] = true;

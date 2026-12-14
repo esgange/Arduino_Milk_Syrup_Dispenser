@@ -57,7 +57,6 @@ static_assert(kHealthyBeforeClearMs >= kMotorOffBeforeRelayMs &&
               kHealthyBeforeClearMs < kManualHighEndMs, "Invalid startup relay timing");
 constexpr uint32_t kScalePollMs = 50;
 constexpr uint32_t kScaleReadDeadlineMs = 250;
-constexpr uint32_t kTareMinimumMs = 3000;
 constexpr uint32_t kTareDeadlineMs = 5000;
 constexpr uint16_t kTareToleranceX10 = 2;
 constexpr uint8_t kTareZeroSamples = 3;
@@ -144,6 +143,13 @@ struct ScaleSample {
   uint16_t weightX10, dose, number;
   uint8_t flags;
 };
+enum class ScaleState : uint8_t {
+  Unchecked, Online, NoReply, InvalidReply, BusTimeout, SensorFault, InUse,
+  Waiting, Taring, Ready
+};
+enum class ScaleIssue : uint8_t {
+  None, TareRequest, TareTimeout, Read, DoseMismatch, Measurement, Stale, Zero
+};
 class Hardware {
  public:
   virtual ~Hardware() {}
@@ -159,7 +165,7 @@ class Hardware {
   // Persist only the next ID, never a running command or a fault.
   virtual uint16_t restoreNextId() = 0;
   virtual bool saveNextId(uint16_t nextId) = 0;
-  virtual bool readScale(uint8_t scale, ScaleSample& sample) = 0;
+  virtual ScaleState readScale(uint8_t scale, ScaleSample& sample) = 0;
 };
 
 // One pattern at a time. Never queue sounds after the event has passed.
@@ -189,6 +195,8 @@ class Controller {
   void begin();
   void tick(bool allowScaleIo = true);
   Error testBeep();  // USB only, never a Modbus start.
+  void scaleStatus(ScaleState (&states)[2]);
+  ScaleIssue scaleIssue() const { return scaleIssue_; }
   Error execute(const Command& command, bool modbus = false);
   uint16_t nextId() const { return nextId_; }
   uint16_t lastModbusId() const { return lastModbusId_; }
@@ -224,6 +232,11 @@ class Controller {
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
   bool runStarted_ = false, haveSample_ = false, scaleArmed_ = false;
+  bool tareAcknowledged_ = false;
+  ScaleIssue scaleIssue_ = ScaleIssue::None;
+  bool orphanDose_[2] = {};
+  uint32_t orphanSeenAt_[2] = {};
+  bool failScale(ScaleIssue issue);
   void cancelStartup();
   void releaseScale();
   bool pollScale(bool& fresh);
@@ -361,6 +374,9 @@ class UsbConsole {
   void expireLine();
   bool lineReady_ = false, executed_ = false;
   uint16_t pendingResult_[11] = {};
+  ScaleState pendingScales_[2] = {};
+  ScaleIssue pendingIssue_ = ScaleIssue::None;
+  bool priorScaleFault_ = false;
   char output_[640] = {};
   size_t length_ = 0, sent_ = 0;
   bool sync_ = false, pendingHigh_ = false, pendingWeight_ = false;
@@ -445,6 +461,9 @@ void Controller::begin() {
   fault_ = None;
   healthy_ = qualified_ = false;
   started_ = runStarted_ = haveSample_ = scaleArmed_ = false;
+  tareAcknowledged_ = false;
+  scaleIssue_ = ScaleIssue::None;
+  orphanDose_[0] = orphanDose_[1] = false;
   channel_ = scale_ = 0;
   operation_ = weight_ = 0;
   elapsedMs_ = 0;
@@ -543,6 +562,34 @@ Error Controller::testBeep() {
   return None;
 }
 
+void Controller::scaleStatus(ScaleState (&states)[2]) {
+  states[0] = states[1] = ScaleState::Unchecked;
+  if (busy() || scaleArmed_) {
+    // Only the regular dose poll may read a scale during an operation.
+    if (busy() && operation_ == Dispense) {
+      states[scale_ - 1] = !tareAcknowledged_ ? ScaleState::Waiting :
+                           !haveSample_ ? ScaleState::Taring : ScaleState::Ready;
+    }
+    return;
+  }
+  // One read per address, never an arm, tare, cancellation or fault clear.
+  for (uint8_t i = 0; i < 2; ++i) {
+    // A Nano treats reads as a keepalive. If a prior dose survived a Mega
+    // reset, allow its 1 s expiry even under continuous USB status polling.
+    if (orphanDose_[i] && hw_.nowMs() - orphanSeenAt_[i] < 1200) continue;
+    orphanDose_[i] = false;
+    ScaleSample sample = {};
+    states[i] = hw_.readScale(i + 1, sample);
+    if (states[i] != ScaleState::Online) continue;
+    if (sample.dose) {
+      orphanDose_[i] = true;
+      orphanSeenAt_[i] = hw_.nowMs();
+    }
+    if (sample.flags & scale_v2::Failure) states[i] = ScaleState::SensorFault;
+    else if (sample.dose) states[i] = ScaleState::InUse;
+  }
+}
+
 Error Controller::execute(const Command& c, bool modbus) {
   // ABORT must not service a due pending start first, even for a single pulse.
   if (c.opcode == Abort) {
@@ -569,6 +616,7 @@ Error Controller::execute(const Command& c, bool modbus) {
     lastModbusId_ = 0;
     if (fault_ != None) buzzer_.play(2, Buzzer::Short);
     fault_ = None;
+    scaleIssue_ = ScaleIssue::None;
     phase_ = Phase::Idle;
     channel_ = scale_ = 0;
     weight_ = 0;
@@ -616,9 +664,14 @@ Error Controller::execute(const Command& c, bool modbus) {
     const uint16_t offset = c.softPctX10 < 500 ? (500 - c.softPctX10 + 100) / 200 : 0;
     stopAt_ = c.targetX10 > offset ? c.targetX10 - offset : 1;
     phase_ = Phase::Taring;
+    orphanDose_[scale_ - 1] = false;
+    tareAcknowledged_ = false;
     haveSample_ = false;
     scaleArmed_ = true;
-    if (!hw_.armScale(scale_, dose_, c.targetX10)) { latch(ScaleFault); return fault_; }
+    if (!hw_.armScale(scale_, dose_, c.targetX10)) {
+      failScale(ScaleIssue::TareRequest);
+      return fault_;
+    }
     // A bounded I2C call may advance time or coincide with a physical fault.
     if (!checkInputs() || deadline()) return fault_;
   } else {
@@ -637,7 +690,8 @@ bool Controller::deadline() {
       ((phase_ == Phase::Taring && now - startedAt_ >= kTareDeadlineMs) ||
        (phase_ != Phase::Taring && now - lastPoll_ >= kScaleReadDeadlineMs) ||
        (haveSample_ && now - lastFresh_ >= kSampleDeadlineMs))) {
-    latch(ScaleFault);
+    failScale(phase_ == Phase::Taring && now - startedAt_ >= kTareDeadlineMs ?
+              ScaleIssue::TareTimeout : ScaleIssue::Stale);
     return true;
   }
   if (operation_ != Dispense) {
@@ -675,30 +729,32 @@ void Controller::releaseScale() {
   hw_.cancelScale(scale_, dose_);  // Best effort. The Nano also expires its session.
 }
 
+bool Controller::failScale(ScaleIssue issue) {
+  scaleIssue_ = issue;
+  latch(ScaleFault);
+  return false;
+}
+
 bool Controller::pollScale(bool& fresh) {
   ScaleSample sample = {};
-  const bool ok = hw_.readScale(scale_, sample);
+  const ScaleState reply = hw_.readScale(scale_, sample);
   // A reply that *finishes* late must not renew either deadline.
   if (!checkInputs() || deadline()) return false;
-  if (!ok || sample.dose != dose_ || sample.weightX10 > kMaxTargetX10) {
-    latch(ScaleFault);
-    return false;
-  }
+  if (reply != ScaleState::Online) return failScale(ScaleIssue::Read);
+  if (sample.dose != dose_) return failScale(ScaleIssue::DoseMismatch);
+  if (sample.weightX10 > kMaxTargetX10) return failScale(ScaleIssue::Measurement);
+  tareAcknowledged_ = true;
   lastPoll_ = hw_.nowMs();
   if (sample.flags == 0 && phase_ == Phase::Taring && !haveSample_) return true;
-  if ((sample.flags & ~scale_v2::Hit) != scale_v2::Valid) {
-    latch(ScaleFault);
-    return false;
-  }
+  if ((sample.flags & ~scale_v2::Hit) != scale_v2::Valid)
+    return failScale(ScaleIssue::Measurement);
   const uint16_t delta = sample.number - sampleNo_;
   if (haveSample_ && delta == 0) {
-    if (sample.weightX10 != weight_ || sample.flags != sampleFlags_) {
-      latch(ScaleFault);
-      return false;
-    }
+    if (sample.weightX10 != weight_ || sample.flags != sampleFlags_)
+      return failScale(ScaleIssue::Measurement);
     return true;
   }
-  if (haveSample_ && delta >= 0x8000) { latch(ScaleFault); return false; }
+  if (haveSample_ && delta >= 0x8000) return failScale(ScaleIssue::Stale);
   haveSample_ = fresh = true;
   sampleNo_ = sample.number;
   sampleFlags_ = sample.flags;
@@ -706,14 +762,13 @@ bool Controller::pollScale(bool& fresh) {
   weight_ = sample.weightX10;
   const bool hit = (sample.flags & scale_v2::Hit) || weight_ >= stopAt_;
   if (phase_ == Phase::Taring) {
-    if (hit) { latch(ScaleFault); return false; }
-    if (lastPoll_ - startedAt_ >= kTareMinimumMs) {
-      zeros_ = weight_ <= kTareToleranceX10 ? zeros_ + 1 : 0;
-      if (zeros_ >= kTareZeroSamples) switchRail(slowAt_ != 0);
-    }
+    // The selected Nano publishes Ready + Healthy only after its tare and
+    // first filtered reading. Count distinct near-zero samples immediately.
+    if (hit) return failScale(ScaleIssue::Zero);
+    zeros_ = weight_ <= kTareToleranceX10 ? zeros_ + 1 : 0;
+    if (zeros_ >= kTareZeroSamples) switchRail(slowAt_ != 0);
   } else if (!runStarted_ && (hit || weight_ > kTareToleranceX10)) {
-    latch(ScaleFault);
-    return false;
+    return failScale(ScaleIssue::Zero);
   } else if (phase_ != Phase::Finishing && hit) {
     hw_.outputsOff();
     phase_ = Phase::Finishing;
@@ -1084,13 +1139,45 @@ void UsbConsole::append(const char* format, ...) {
   if (n > 0) length_ += size_t(n) < room ? size_t(n) : room - 1;
 }
 
+static const char* scaleStateName(ScaleState state, bool machine = false) {
+  switch (state) {
+    case ScaleState::Online: return "online";
+    case ScaleState::NoReply: return machine ? "no_reply" : "no reply";
+    case ScaleState::InvalidReply: return machine ? "invalid_reply" : "invalid reply";
+    case ScaleState::BusTimeout: return machine ? "bus_timeout" : "bus timeout";
+    case ScaleState::SensorFault: return machine ? "sensor_fault" : "sensor fault";
+    case ScaleState::InUse: return machine ? "in_use" : "in use";
+    case ScaleState::Waiting: return "waiting";
+    case ScaleState::Taring: return "taring";
+    case ScaleState::Ready: return "ready";
+    default: return machine ? "unchecked" : "not checked";
+  }
+}
+
+static const char* scaleIssueName(ScaleIssue issue) {
+  switch (issue) {
+    case ScaleIssue::TareRequest: return "tare request failed";
+    case ScaleIssue::TareTimeout: return "tare timed out";
+    case ScaleIssue::Read: return "read failed";
+    case ScaleIssue::DoseMismatch: return "wrong dose ID";
+    case ScaleIssue::Measurement: return "invalid measurement";
+    case ScaleIssue::Stale: return "stale reading";
+    case ScaleIssue::Zero: return "weight above zero tolerance";
+    default: return "fault";
+  }
+}
+
 void UsbConsole::machineReply(const char* name, const char* ack, const char* prefix) {
   const uint16_t* r = pendingResult_;
   append("%skind=reply cmd=%s ack=%s usb=2 %src=%u error=%u error_name=%s "
          "status=%u phase=%u phase_name=%s channel=%u scale=%u "
-         "weight_x10=%u elapsed_x10=%u commissioned=%u\r\n",
+         "weight_x10=%u elapsed_x10=%u ",
          prefix, name, ack, sync_ ? "prefix=@ " : "", r[0], r[1], errorName(r[1]),
-         r[2], r[7], phaseName(r[7]), r[8], r[6], r[4], r[5], r[10]);
+         r[2], r[7], phaseName(r[7]), r[8], r[6], r[4], r[5]);
+  if (!strcmp(name, "status"))
+    append("sauce_scale=%s milk_scale=%s ", scaleStateName(pendingScales_[1], true),
+           scaleStateName(pendingScales_[0], true));
+  append("commissioned=%u\r\n", r[10]);
 }
 
 void UsbConsole::begin() {
@@ -1135,7 +1222,11 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
     return;
   }
   if (c.opcode != Status && c.opcode != Abort && error != None) {
-    append("%s rejected | %s\r\n", name, errorName(error));
+    append("%s rejected | %s", name, errorName(error));
+    if (error == ScaleFault)
+      append(" | %s scale %s%s", r[6] == 2 ? "Sauce" : "Milk",
+             scaleIssueName(pendingIssue_), priorScaleFault_ ? " (latched)" : "");
+    append("\r\n");
     return;
   }
   if (c.opcode == Clear) {
@@ -1145,7 +1236,10 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
 
   const bool start = c.opcode != Status && c.opcode != Abort;
   if (start) append("%s accepted", name);
-  else if (error != None) append("FAULT %s", errorName(error));
+  else if (error != None) {
+    append("FAULT %s", errorName(error));
+    if (error == ScaleFault) append(" | %s", scaleIssueName(pendingIssue_));
+  }
   else {
     const char* state = "STARTING";
     switch (phase) {
@@ -1175,6 +1269,9 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
     if (pendingWeight_) append(" | weight=%u.%u g", r[4] / 10U, r[4] % 10U);
     append(" | elapsed=%u.%u s", r[5] / 10U, r[5] % 10U);
   }
+  if (c.opcode == Status)
+    append(" | Sauce scale=%s | Milk scale=%s", scaleStateName(pendingScales_[1]),
+           scaleStateName(pendingScales_[0]));
   append("\r\n");
 }
 
@@ -1208,8 +1305,11 @@ void UsbConsole::service() {
   const bool beep = !line_.invalid() && singleWord(line, "beep");
   // Never wait for TX before ABORT, nor defer a conflicting start until idle.
   if (!executed_) {
+    priorScaleFault_ = controller_.fault() == ScaleFault;
     const Error error = help || list ? None : beep ? controller_.testBeep() :
                         parsed ? controller_.execute(command) : BadArgs;
+    if (parsed && command.opcode == Status) controller_.scaleStatus(pendingScales_);
+    pendingIssue_ = controller_.scaleIssue();
     controller_.result(error, 0, pendingResult_);
     pendingHigh_ = controller_.speedHigh();
     pendingWeight_ = controller_.hasWeight();
@@ -1310,22 +1410,25 @@ class MegaHardware : public Hardware {
   void cancelScale(uint8_t scale, uint16_t dose) override {
     sendScale(scale, scale_v2::Cancel, dose, 0);
   }
-  bool readScale(uint8_t scale, ScaleSample& sample) override {
-    if (scale < 1 || scale > 2) return false;
+  ScaleState readScale(uint8_t scale, ScaleSample& sample) override {
+    if (scale < 1 || scale > 2) return ScaleState::Unchecked;
     uint8_t bytes[scale_v2::ReplySize];
     Wire.clearWireTimeoutFlag();
     const uint8_t count = Wire.requestFrom(kScaleAddresses[scale - 1], scale_v2::ReplySize);
-    if (count != sizeof(bytes) || Wire.getWireTimeoutFlag() || Wire.available() != count) {
+    const bool timeout = Wire.getWireTimeoutFlag();
+    if (count != sizeof(bytes) || timeout || Wire.available() != count) {
       while (Wire.available()) Wire.read();
-      return false;
+      if (timeout) return ScaleState::BusTimeout;
+      return count ? ScaleState::InvalidReply : ScaleState::NoReply;
     }
     for (uint8_t& b : bytes) b = Wire.read();
-    if (bytes[0] != scale_v2::Version || bytes[8] != scale_v2::crc(bytes, 8)) return false;
+    if (bytes[0] != scale_v2::Version || bytes[8] != scale_v2::crc(bytes, 8))
+      return ScaleState::InvalidReply;
     sample.flags = bytes[1];
     sample.dose = scale_v2::get16(bytes + 2);
     sample.number = scale_v2::get16(bytes + 4);
     sample.weightX10 = scale_v2::get16(bytes + 6);
-    return true;
+    return ScaleState::Online;
   }
 };
 

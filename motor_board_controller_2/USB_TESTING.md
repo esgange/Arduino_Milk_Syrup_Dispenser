@@ -31,7 +31,7 @@ motor fault at startup will trip again after [debounce](README.md#fault-debounce
    Opening the port may reset the board and reopen the [manual HIGH window](README.md#manual-buttons-and-the-startup-relay).
    Startup prints the same command guide as `help` and a boot line.
    Wait about three seconds and send `status`. With healthy inputs and no
-   run or stop command, expect `IDLE | speed=HIGH`.
+   run or stop command, expect `IDLE | speed=HIGH` followed by both scale results.
 
 The IDE compiles the sketch folder, including the accompanying C++ files; no
 third-party Arduino libraries are needed. See the official
@@ -90,12 +90,37 @@ USB reply. See [all beep patterns](README.md#mega-buzzer-codes).
 
 | Example reply | Meaning |
 | --- | --- |
-| `IDLE \| speed=LOW` | The controller is idle and manual speed is LOW. |
+| `IDLE \| speed=LOW \| Sauce scale=online \| Milk scale=no reply` | The controller is idle. Only the Sauce scale answered. |
 | `rinse accepted \| duration=10.0 s` | The Mega accepted a ten-second rinse. Poll `status` for progress. |
-| `RUNNING \| speed=HIGH \| motor=Milk1 \| weight=12.3 g \| elapsed=3.3 s` | Current motor, latest recorded dose weight and time since acceptance. |
+| `RUNNING \| speed=HIGH \| motor=Milk1 \| weight=12.3 g \| elapsed=3.3 s \| Sauce scale=not checked \| Milk scale=ready` | Current motor, latest recorded dose weight and time since acceptance. |
 | `FAULT Aborted \| motor=Rinser \| elapsed=7.8 s` | The operator stopped the rinse 7.8 seconds after acceptance. |
 | `rinse rejected \| Aborted` | The stop is still latched in this session. |
 | `Cleared \| IDLE` | The controller cleared the fault. Manual HIGH only reopens on reset. |
+
+### Checking the scales with `status`
+
+When idle or faulted, `status` reads Sauce (`0x2B`) and Milk (`0x2A`)
+without starting a motor, taring a scale or clearing a fault. Each result
+describes the current I²C check. `online` means a protocol v2 reply with
+valid length and checksum. Calibration and fresh weight still need separate
+verification. `no reply`, `bus timeout` and `invalid reply` distinguish a
+missing reply, a stalled transfer and malformed data. `sensor fault` means
+the scale replied with a sensor failure.
+
+During a dispense, only the selected scale receives a tare request and
+regular polls. `status` uses that feedback and reports `waiting` until the
+scale answers with the correct dose ID, `taring` while it measures zero,
+and `ready` after valid readings begin. The Mega checks three distinct
+near-zero readings, relay settling and a fresh reading before starting.
+The other scale shows `not checked`. Trigger and rinse skip both probes.
+If a scale reports an old dose while idle (`in use`), diagnostic reads of
+that address pause for 1.2 s to let the Nano expire the dose.
+
+A failed tare request can produce
+`dispense rejected | ScaleFault | Sauce scale tare request failed`.
+Another start while that fault is latched reports `(latched)`. A later
+`status` can show the earlier fault and a scale that has since come online.
+Reconnection alone cannot resume the dose.
 
 The Mega reports weight only when a dose has produced a valid sample. It
 keeps the last recorded value and elapsed time after stopping. Check
@@ -113,8 +138,9 @@ terminal without creating files. Limit retention in any external recorder.
 ### Structured replies for software
 
 Prefix each command with `@`, for example `@status`. These requests use
-the USB v2 `kind=reply` fields. `@help` and `@list` print their guide before
-the structured acknowledgement. Once a machine request arrives the console
+the USB v2 `kind=reply` fields. `@status` adds `sauce_scale` and `milk_scale`
+with underscores in multiword values. `@help` and `@list` print their
+guide before the structured acknowledgement. Once a machine request arrives the console
 suppresses any remaining startup notices. Bare commands still return short
 operator replies. A new `Boot |` line always marks a fresh session.
 
@@ -269,10 +295,11 @@ make stress
 make compile
 ```
 
-The C++ suite runs 29 test groups against Controller, Protocol and UsbConsole
+The C++ suite runs 30 test groups against Controller, Protocol and UsbConsole
 under ASan/UBSan. These cover 60,000 malformed/random Modbus frames, USB reply
-preservation, the slowdown rest, immediate abort, Busy rejection, beep timing,
-alarm priority, independent input debounce, timer wrap and fault cases.
+preservation, scale status, early and late tare completion, the slowdown rest,
+immediate abort, Busy rejection, beep timing, alarm priority, independent input
+debounce, timer wrap and fault cases.
 The integrated simulation runs the Mega and Nano sketches together with simulated
 GPIO, I²C, EEPROM and HX711 readings. The optional `make stress` target runs
 a million dispensing cycles with simulated feedback. The Python suite uses simulated serial/time to check startup, parsing, acceptance

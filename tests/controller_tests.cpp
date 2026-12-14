@@ -16,6 +16,10 @@ struct Fake : Hardware {
   uint16_t armedTarget = 0;
   unsigned starts = 0, relays = 0, reads = 0;
   bool high = false, armOk = true, readOk = true, faultDuringRead = false;
+  bool scaleActive = false;
+  uint32_t armedAt = 0, readyAfterMs = 3000;
+  ScaleState connections[2] = {ScaleState::Online, ScaleState::Online};
+  unsigned probes[2] = {};
   bool sounding = false;
   unsigned pulses = 0;
   void setBuzzer(bool on) override {
@@ -57,18 +61,32 @@ struct Fake : Hardware {
   }
   void cancelScale(uint8_t scale, uint16_t dose) override {
     assert(!active && scale == armedScale && dose != 0); ++cancels;
+    scaleActive = false;
   }
   bool armScale(uint8_t scale, uint16_t dose, uint16_t target) override {
     sample.dose = dose;
+    armedAt = now;
+    scaleActive = armOk;
     assert(active == 0);
     armedScale = scale; armedTarget = target; return armOk;
   }
-  bool readScale(uint8_t scale, ScaleSample& s) override {
+  ScaleState readScale(uint8_t scale, ScaleSample& s) override {
+    if (!scaleActive) {
+      assert(!active && scale >= 1 && scale <= 2);
+      ++probes[scale - 1];
+      s = {};
+      return connections[scale - 1];
+    }
     assert(scale == armedScale);
     ++reads; now += readDelay;
     if (faultDuringRead) input.motorFault = true;
+    if (!readOk) return ScaleState::NoReply;
+    if (now - armedAt < readyAfterMs) {
+      s = {0, sample.dose, 0, 0};
+      return ScaleState::Online;
+    }
     if (!frozen) ++sample.number;
-    s = sample; return readOk;
+    s = sample; return ScaleState::Online;
   }
 };
 struct Rig {
@@ -928,7 +946,7 @@ static void testResetAndOperatorConsole() {
   assert(drainUsb(usb) == "rinse accepted | duration=10.0 s\r\n");
   r.advance(7800); assert(r.hw.active == 23);
   feedUsb(usb, "status\n");
-  assert(drainUsb(usb) == "RUNNING | speed=HIGH | motor=Rinser | elapsed=7.8 s\r\n");
+  assert(drainUsb(usb) == "RUNNING | speed=HIGH | motor=Rinser | elapsed=7.8 s | Sauce scale=not checked | Milk scale=not checked\r\n");
   feedUsb(usb, "abort\n");
   assert(drainUsb(usb) == "FAULT Aborted | motor=Rinser | elapsed=7.8 s\r\n");
   feedUsb(usb, "rinse 5\n");
@@ -942,12 +960,12 @@ static void testResetAndOperatorConsole() {
     assert(restart.fault() == None && !restart.channel() && restart.nextId() == 2);
     r.hw.now = 499; restart.tick(); console.service();
     assert(!r.hw.high && !console.hasOutput());
-    feedUsb(console, "status\n"); assert(drainUsb(console) == "IDLE | speed=LOW\r\n");
+    feedUsb(console, "status\n"); assert(drainUsb(console) == "IDLE | speed=LOW | Sauce scale=online | Milk scale=online\r\n");
     ++r.hw.now; restart.tick(); console.service();
     assert(r.hw.high && drainUsb(console) == "Manual speed=HIGH\r\n");
     r.hw.now = 19999; restart.tick(); console.service();
     assert(r.hw.high && !console.hasOutput());
-    feedUsb(console, "status\n"); assert(drainUsb(console) == "IDLE | speed=HIGH\r\n");
+    feedUsb(console, "status\n"); assert(drainUsb(console) == "IDLE | speed=HIGH | Sauce scale=online | Milk scale=online\r\n");
     ++r.hw.now; restart.tick(false); console.service();
     assert(!r.hw.high && drainUsb(console) == "Manual speed=LOW\r\n");
     console.service();
@@ -959,13 +977,13 @@ static void testResetAndOperatorConsole() {
   assert(drainUsb(display) == "dispense accepted | motor=Milk1 | target=120.0 g | timeout=45 s\r\n");
   dose.advance(3250); dose.hw.sample.weightX10 = 123; dose.advance(50);
   feedUsb(display, "status\n");
-  assert(drainUsb(display) == "RUNNING | speed=HIGH | motor=Milk1 | weight=12.3 g | elapsed=3.3 s\r\n");
+  assert(drainUsb(display) == "RUNNING | speed=HIGH | motor=Milk1 | weight=12.3 g | elapsed=3.3 s | Sauce scale=not checked | Milk scale=ready\r\n");
   feedUsb(display, "abort\n"); drainUsb(display);
   feedUsb(display, "clear\n"); assert(drainUsb(display) == "Cleared | IDLE\r\n");
   // Clearing a fault during motor coast does not bypass the relay delay.
-  feedUsb(display, "status\n"); assert(drainUsb(display) == "IDLE | speed=HIGH\r\n");
+  feedUsb(display, "status\n"); assert(drainUsb(display) == "IDLE | speed=HIGH | Sauce scale=online | Milk scale=online\r\n");
   dose.advance(kMotorOffBeforeRelayMs);
-  feedUsb(display, "status\n"); assert(drainUsb(display) == "IDLE | speed=LOW\r\n");
+  feedUsb(display, "status\n"); assert(drainUsb(display) == "IDLE | speed=LOW | Sauce scale=online | Milk scale=online\r\n");
   Fake wet; wet.input.leak1 = true;
   Controller blocked(wet); blocked.begin(); UsbConsole warning(blocked); warning.begin();
   assert(drainUsb(warning).find("Boot | IDLE\r\n") != std::string::npos);
@@ -973,9 +991,62 @@ static void testResetAndOperatorConsole() {
   wet.now = 3000; blocked.tick(); warning.service();
   assert(drainUsb(warning) == "FAULT LeakFault | Manual HIGH blocked\r\n");
 }
+static void testScaleStatusAndReadyStart() {
+  Rig r; UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
+  r.hw.connections[0] = ScaleState::NoReply;
+  feedUsb(usb, "status\n");
+  assert(drainUsb(usb) == "IDLE | speed=HIGH | Sauce scale=online | Milk scale=no reply\r\n");
+  assert(!r.hw.saves && !r.hw.starts && !r.hw.armedScale && !r.hw.cancels);
+  r.hw.readyAfterMs = 350;
+  feedUsb(usb, "dispense sauce4 100 90 98 20\n");
+  assert(drainUsb(usb) == "dispense accepted | motor=Sauce4 | target=100.0 g | timeout=20 s\r\n");
+  assert(r.hw.armedScale == 2 && r.hw.armedTarget == 1000 && r.hw.saves == 1);
+  feedUsb(usb, "@status\n");
+  assert(drainUsb(usb).find("sauce_scale=waiting milk_scale=unchecked") != std::string::npos);
+  r.advance(100);
+  feedUsb(usb, "status\n");
+  assert(drainUsb(usb).find("Sauce scale=taring | Milk scale=not checked") != std::string::npos);
+  assert(r.hw.reads == 2 && r.hw.probes[0] == 1 && r.hw.probes[1] == 1);
+  r.advance(349); assert(r.c.phase() == Phase::Taring && !r.hw.starts);
+  r.advance(1); assert(r.c.phase() == Phase::DeadTime && !r.hw.starts);
+  r.advance(149); assert(!r.hw.starts);
+  r.advance(1); assert(r.hw.high && r.hw.active == 4);
+  r.hw.sample.weightX10 = 899; r.advance(50); assert(r.hw.high && r.hw.active == 4);
+  r.hw.sample.weightX10 = 900; r.advance(50); assert(!r.hw.active && r.hw.high);
+  r.advance(549); assert(!r.hw.active && !r.hw.high);
+  r.advance(1); assert(r.hw.active == 4 && !r.hw.high);
+  r.hw.sample.weightX10 = 980; r.advance(50); assert(r.hw.active == 4);
+  r.hw.sample.weightX10 = 1000; r.advance(50); assert(!r.hw.active);
+  r.advance(501); assert(!r.c.busy() && !r.c.fault() && r.hw.cancels == 1);
+
+  Rig milk; milk.hw.readyAfterMs = 4000;
+  assert(milk.c.execute(dispense()) == None && milk.hw.armedScale == 1);
+  milk.advance(4249); assert(!milk.hw.starts);
+  milk.advance(1); assert(milk.hw.active == 16 && milk.hw.high);
+
+  Rig fail; UsbConsole debug(fail.c); debug.begin(); drainUsb(debug);
+  fail.hw.armOk = false;
+  feedUsb(debug, "dispense sauce4 100 90 98 20\n");
+  assert(drainUsb(debug) == "dispense rejected | ScaleFault | Sauce scale tare request failed\r\n");
+  fail.advance(1);
+  fail.hw.connections[1] = ScaleState::NoReply;
+  feedUsb(debug, "status\n");
+  assert(drainUsb(debug).find("Sauce scale=no reply | Milk scale=online") != std::string::npos);
+  fail.hw.connections[1] = ScaleState::Online;
+  feedUsb(debug, "status\n");
+  const auto recovered = drainUsb(debug);
+  assert(recovered.find("FAULT ScaleFault | tare request failed") == 0);
+  assert(recovered.find("Sauce scale=online | Milk scale=online") != std::string::npos);
+  feedUsb(debug, "dispense milk1 100 90 98 20\n");
+  assert(drainUsb(debug).find("Sauce scale tare request failed (latched)") != std::string::npos);
+  assert(!fail.hw.starts && fail.c.fault() == ScaleFault && fail.hw.saves == 1);
+  feedUsb(debug, "clear\n"); drainUsb(debug);
+  assert(fail.c.scaleIssue() == ScaleIssue::None && !fail.hw.starts);
+}
 static void testFreshSamples() {
   for (uint32_t stopAt : {0u, 3050u, 3100u, 3250u, 3300u}) {
     Rig r; assert(r.c.execute(dispense()) == None);
+    if (!stopAt) r.hw.readyAfterMs = 0;
     r.advance(stopAt);
     r.hw.frozen = true;
     const unsigned starts = r.hw.starts;
@@ -994,7 +1065,7 @@ static void testFreshSamples() {
   Rig counter; startDispense(counter);
   --counter.hw.sample.number; --counter.hw.sample.number;
   counter.advance(50); assert(counter.c.fault() == ScaleFault);
-  Rig wrap; wrap.hw.sample.number = 65500; startDispense(wrap);
+  Rig wrap; wrap.hw.sample.number = 65532; startDispense(wrap);
   wrap.hw.sample.dose++; wrap.advance(50); assert(wrap.c.fault() == ScaleFault);
   Rig tare; assert(tare.c.execute(dispense()) == None);
   tare.hw.sample.flags = 0; tare.advance(4999);
@@ -1154,12 +1225,12 @@ int main(int argc, char** argv) {
   if (argc == 2 && !strcmp(argv[1], "--stress")) { testStress(); return 0; }
   testMapping(); testCommissioningAndValidation(); testInterlockAndTiming();
   testFaultsEveryPhase(); testFaultDebounce(); testPendingFaultGuards();
-  testScaleAndTare(); testDispenseAndNoRestart();
+  testScaleAndTare(); testScaleStatusAndReadyStart(); testDispenseAndNoRestart();
   testSlowdownStops(); testStarvationAndWrap(); testModbus(); testReceiveAndCli(); testFuzz();
   testManualStartupWindow(); testManualCommandHandoff(); testManualLowAfterRun();
   testBuzzerStartupAndUsb(); testBuzzerRunsAndStops(); testBuzzerRepeatingAlarms();
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
   testResetAndOperatorConsole(); testFreshSamples(); testTransactions(); testLongUptimeAndFragments(); testJournal();
-  puts("PASS: 29 test groups, including debounce, buzzer patterns, resets, USB and 60,000 malformed/random Modbus frames");
+  puts("PASS: 30 test groups, including scale status, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
 }

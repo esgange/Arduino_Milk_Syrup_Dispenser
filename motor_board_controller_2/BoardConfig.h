@@ -43,7 +43,6 @@ static_assert(kHealthyBeforeClearMs >= kMotorOffBeforeRelayMs &&
               kHealthyBeforeClearMs < kManualHighEndMs, "Invalid startup relay timing");
 constexpr uint32_t kScalePollMs = 50;
 constexpr uint32_t kScaleReadDeadlineMs = 250;
-constexpr uint32_t kTareMinimumMs = 3000;
 constexpr uint32_t kTareDeadlineMs = 5000;
 constexpr uint16_t kTareToleranceX10 = 2;
 constexpr uint8_t kTareZeroSamples = 3;

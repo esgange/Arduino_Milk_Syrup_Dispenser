@@ -23,6 +23,9 @@ class UsbConsole {
   void expireLine();
   bool lineReady_ = false, executed_ = false;
   uint16_t pendingResult_[11] = {};
+  ScaleState pendingScales_[2] = {};
+  ScaleIssue pendingIssue_ = ScaleIssue::None;
+  bool priorScaleFault_ = false;
   char output_[640] = {};
   size_t length_ = 0, sent_ = 0;
   bool sync_ = false, pendingHigh_ = false, pendingWeight_ = false;

@@ -411,6 +411,10 @@ class UsbClientTests(unittest.TestCase):
         text = describe(parse_response(reply(weight_x10=123).decode()))
         self.assertIn("last weight 12.3 g", text)
 
+    def test_scale_status(self):
+        text = describe(parse_response(reply(sauce_scale="online", milk_scale="no_reply").decode()))
+        self.assertIn("Sauce scale=online | Milk scale=no reply", text)
+
 
 if __name__ == "__main__":
     unittest.main()

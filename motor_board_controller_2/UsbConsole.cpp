@@ -80,13 +80,45 @@ void UsbConsole::append(const char* format, ...) {
   if (n > 0) length_ += size_t(n) < room ? size_t(n) : room - 1;
 }
 
+static const char* scaleStateName(ScaleState state, bool machine = false) {
+  switch (state) {
+    case ScaleState::Online: return "online";
+    case ScaleState::NoReply: return machine ? "no_reply" : "no reply";
+    case ScaleState::InvalidReply: return machine ? "invalid_reply" : "invalid reply";
+    case ScaleState::BusTimeout: return machine ? "bus_timeout" : "bus timeout";
+    case ScaleState::SensorFault: return machine ? "sensor_fault" : "sensor fault";
+    case ScaleState::InUse: return machine ? "in_use" : "in use";
+    case ScaleState::Waiting: return "waiting";
+    case ScaleState::Taring: return "taring";
+    case ScaleState::Ready: return "ready";
+    default: return machine ? "unchecked" : "not checked";
+  }
+}
+
+static const char* scaleIssueName(ScaleIssue issue) {
+  switch (issue) {
+    case ScaleIssue::TareRequest: return "tare request failed";
+    case ScaleIssue::TareTimeout: return "tare timed out";
+    case ScaleIssue::Read: return "read failed";
+    case ScaleIssue::DoseMismatch: return "wrong dose ID";
+    case ScaleIssue::Measurement: return "invalid measurement";
+    case ScaleIssue::Stale: return "stale reading";
+    case ScaleIssue::Zero: return "weight above zero tolerance";
+    default: return "fault";
+  }
+}
+
 void UsbConsole::machineReply(const char* name, const char* ack, const char* prefix) {
   const uint16_t* r = pendingResult_;
   append("%skind=reply cmd=%s ack=%s usb=2 %src=%u error=%u error_name=%s "
          "status=%u phase=%u phase_name=%s channel=%u scale=%u "
-         "weight_x10=%u elapsed_x10=%u commissioned=%u\r\n",
+         "weight_x10=%u elapsed_x10=%u ",
          prefix, name, ack, sync_ ? "prefix=@ " : "", r[0], r[1], errorName(r[1]),
-         r[2], r[7], phaseName(r[7]), r[8], r[6], r[4], r[5], r[10]);
+         r[2], r[7], phaseName(r[7]), r[8], r[6], r[4], r[5]);
+  if (!strcmp(name, "status"))
+    append("sauce_scale=%s milk_scale=%s ", scaleStateName(pendingScales_[1], true),
+           scaleStateName(pendingScales_[0], true));
+  append("commissioned=%u\r\n", r[10]);
 }
 
 void UsbConsole::begin() {
@@ -131,7 +163,11 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
     return;
   }
   if (c.opcode != Status && c.opcode != Abort && error != None) {
-    append("%s rejected | %s\r\n", name, errorName(error));
+    append("%s rejected | %s", name, errorName(error));
+    if (error == ScaleFault)
+      append(" | %s scale %s%s", r[6] == 2 ? "Sauce" : "Milk",
+             scaleIssueName(pendingIssue_), priorScaleFault_ ? " (latched)" : "");
+    append("\r\n");
     return;
   }
   if (c.opcode == Clear) {
@@ -141,7 +177,10 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
 
   const bool start = c.opcode != Status && c.opcode != Abort;
   if (start) append("%s accepted", name);
-  else if (error != None) append("FAULT %s", errorName(error));
+  else if (error != None) {
+    append("FAULT %s", errorName(error));
+    if (error == ScaleFault) append(" | %s", scaleIssueName(pendingIssue_));
+  }
   else {
     const char* state = "STARTING";
     switch (phase) {
@@ -171,6 +210,9 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
     if (pendingWeight_) append(" | weight=%u.%u g", r[4] / 10U, r[4] % 10U);
     append(" | elapsed=%u.%u s", r[5] / 10U, r[5] % 10U);
   }
+  if (c.opcode == Status)
+    append(" | Sauce scale=%s | Milk scale=%s", scaleStateName(pendingScales_[1]),
+           scaleStateName(pendingScales_[0]));
   append("\r\n");
 }
 
@@ -204,8 +246,11 @@ void UsbConsole::service() {
   const bool beep = !line_.invalid() && singleWord(line, "beep");
   // Never wait for TX before ABORT, nor defer a conflicting start until idle.
   if (!executed_) {
+    priorScaleFault_ = controller_.fault() == ScaleFault;
     const Error error = help || list ? None : beep ? controller_.testBeep() :
                         parsed ? controller_.execute(command) : BadArgs;
+    if (parsed && command.opcode == Status) controller_.scaleStatus(pendingScales_);
+    pendingIssue_ = controller_.scaleIssue();
     controller_.result(error, 0, pendingResult_);
     pendingHigh_ = controller_.speedHigh();
     pendingWeight_ = controller_.hasWeight();

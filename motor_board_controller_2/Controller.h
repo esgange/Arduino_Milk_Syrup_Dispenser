@@ -30,6 +30,13 @@ struct ScaleSample {
   uint16_t weightX10, dose, number;
   uint8_t flags;
 };
+enum class ScaleState : uint8_t {
+  Unchecked, Online, NoReply, InvalidReply, BusTimeout, SensorFault, InUse,
+  Waiting, Taring, Ready
+};
+enum class ScaleIssue : uint8_t {
+  None, TareRequest, TareTimeout, Read, DoseMismatch, Measurement, Stale, Zero
+};
 class Hardware {
  public:
   virtual ~Hardware() {}
@@ -45,7 +52,7 @@ class Hardware {
   // Persist only the next ID, never a running command or a fault.
   virtual uint16_t restoreNextId() = 0;
   virtual bool saveNextId(uint16_t nextId) = 0;
-  virtual bool readScale(uint8_t scale, ScaleSample& sample) = 0;
+  virtual ScaleState readScale(uint8_t scale, ScaleSample& sample) = 0;
 };
 
 // One pattern at a time. Never queue sounds after the event has passed.
@@ -75,6 +82,8 @@ class Controller {
   void begin();
   void tick(bool allowScaleIo = true);
   Error testBeep();  // USB only, never a Modbus start.
+  void scaleStatus(ScaleState (&states)[2]);
+  ScaleIssue scaleIssue() const { return scaleIssue_; }
   Error execute(const Command& command, bool modbus = false);
   uint16_t nextId() const { return nextId_; }
   uint16_t lastModbusId() const { return lastModbusId_; }
@@ -110,6 +119,11 @@ class Controller {
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
   bool runStarted_ = false, haveSample_ = false, scaleArmed_ = false;
+  bool tareAcknowledged_ = false;
+  ScaleIssue scaleIssue_ = ScaleIssue::None;
+  bool orphanDose_[2] = {};
+  uint32_t orphanSeenAt_[2] = {};
+  bool failScale(ScaleIssue issue);
   void cancelStartup();
   void releaseScale();
   bool pollScale(bool& fresh);
