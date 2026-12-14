@@ -48,6 +48,8 @@ constexpr uint32_t kRelaySettleMs = 50;
 constexpr uint32_t kTimedStartDeadlineMs = 1000;
 static_assert(kMotorOffBeforeRelayMs + kRelaySettleMs < kTimedStartDeadlineMs,
               "Timed starts need time for relay sequencing");
+constexpr uint32_t kMotorFaultDebounceMs = 1000;
+constexpr uint32_t kLeakDebounceMs = 3000;  // Each sensor has an independent timer.
 constexpr uint32_t kHealthyBeforeClearMs = 500;
 // D23 only. The manual motor buttons drive the enables independently of the Mega.
 constexpr uint32_t kManualHighEndMs = 20000;
@@ -137,7 +139,7 @@ struct Command {
   uint16_t durationX10 = 0;
   uint16_t flags = 0;
 };
-struct Inputs { bool motorFault; bool leak; };
+struct Inputs { bool motorFault; bool leak1; bool leak2; };
 struct ScaleSample {
   uint16_t weightX10, dose, number;
   uint8_t flags;
@@ -212,6 +214,12 @@ class Controller {
   uint16_t weight_ = 0, slowAt_ = 0, stopAt_ = 0;
   bool desiredHigh_ = false, railHigh_ = false, startup_ = false;
   bool healthy_ = false, qualified_ = false, started_ = false;
+  struct FaultTimer {
+    uint32_t since = 0;
+    bool timing = false;
+    bool update(bool asserted, uint32_t now, uint32_t debounceMs);
+  };
+  FaultTimer motorFault_, leak1_, leak2_;
   uint16_t nextId_ = 1, lastModbusId_ = 0, dose_ = 0, sampleNo_ = 0;
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
@@ -219,7 +227,7 @@ class Controller {
   void cancelStartup();
   void releaseScale();
   bool pollScale(bool& fresh);
-  uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
+  uint32_t bootAt_ = 0, healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
   uint32_t motorOffMs_ = 0;
   uint32_t runAt_ = 0, lastPoll_ = 0, limitMs_ = 0, elapsedMs_ = 0;
   void latch(Error error);
@@ -445,6 +453,8 @@ void Controller::begin() {
   railHigh_ = false;
   nextId_ = hw_.restoreNextId();
   lastModbusId_ = 0;
+  motorFault_ = leak1_ = leak2_ = FaultTimer{};
+  bootAt_ = hw_.nowMs();
   startup_ = commissioned_;
   checkInputs();
 }
@@ -478,18 +488,32 @@ void Controller::latch(Error error) {
   }
 }
 
+bool Controller::FaultTimer::update(bool asserted, uint32_t now, uint32_t debounceMs) {
+  if (asserted && !timing) since = now;
+  timing = asserted;
+  return timing && now - since >= debounceMs;
+}
+
 bool Controller::checkInputs() {
   const Inputs input = hw_.inputs();
-  if (input.motorFault || input.leak) {
+  const uint32_t now = hw_.nowMs();
+  // Always sample all three. Alternating wet probes cannot share elapsed time.
+  const bool motor = motorFault_.update(input.motorFault, now, kMotorFaultDebounceMs);
+  const bool leak1 = leak1_.update(input.leak1, now, kLeakDebounceMs);
+  const bool leak2 = leak2_.update(input.leak2, now, kLeakDebounceMs);
+  if (input.motorFault || input.leak1 || input.leak2) {
+    // A pending input blocks new enables and clear immediately. Keep servicing
+    // any existing operation and its deadlines until a fault is confirmed.
     healthy_ = qualified_ = false;
-    latch(input.leak ? LeakFault : MotorFault);
+    if (!motor && !leak1 && !leak2) return true;
+    latch(leak1 || leak2 ? LeakFault : MotorFault);
     return false;
   }
   if (!healthy_) {
     healthy_ = true;
-    healthySince_ = hw_.nowMs();
+    healthySince_ = now;
   }
-  if (!qualified_ && hw_.nowMs() - healthySince_ >= kHealthyBeforeClearMs)
+  if (!qualified_ && now - healthySince_ >= kHealthyBeforeClearMs)
     qualified_ = true;
   return true;
 }
@@ -537,7 +561,7 @@ Error Controller::execute(const Command& c, bool modbus) {
     if (startup_) buzzer_.stop();
     cancelStartup();
     if (busy()) return Busy;  // CLEAR is not a substitute for ABORT.
-    if (!healthy_) return fault_;
+    if (!healthy_ && fault_ != None) return fault_;
     if (!qualified_) return NotReady;
     hw_.outputsOff();
     releaseScale();
@@ -704,14 +728,13 @@ void Controller::tick(bool allowScaleIo) {
   checkInputs();
   buzzer_.service();  // Also runs while the RS-485 transmitter is draining.
   if (startup_) {
-    // Any unhealthy sample cancels startup permanently, so healthySince_ is
-    // still the boot timestamp. Expiry also runs during serial transmission.
-    const uint32_t age = hw_.nowMs() - healthySince_;
+    // Input chatter must never extend the 20 s window or reopen it later.
+    const uint32_t age = hw_.nowMs() - bootAt_;
     if (age >= kManualHighEndMs) {
       const bool wasHigh = railHigh_;
       cancelStartup();
       if (wasHigh) buzzer_.play(1, Buzzer::Long);
-    } else if (allowScaleIo && !railHigh_ && age >= kHealthyBeforeClearMs) {
+    } else if (allowScaleIo && !railHigh_ && qualified_) {
       selectRail(true);
       buzzer_.play(2, Buzzer::Short);
     }
@@ -737,6 +760,7 @@ void Controller::tick(bool allowScaleIo) {
   now = hw_.nowMs();
   switch (phase_) {
     case Phase::DeadTime:
+      if (desiredHigh_ && !qualified_) return;
       if (now - phaseAt_ >= motorOffMs_) {
         selectRail(desiredHigh_);
         phase_ = Phase::RelaySettle;
@@ -744,7 +768,7 @@ void Controller::tick(bool allowScaleIo) {
       }
       break;
     case Phase::RelaySettle:
-      if (now - phaseAt_ >= kRelaySettleMs) {
+      if (qualified_ && now - phaseAt_ >= kRelaySettleMs) {
         // Initial start and LOW restart both require a new filtered sample
         // at or after relay settling. Cached replies never authorize motion.
         if (operation_ == Dispense && !fresh) return;
@@ -1249,7 +1273,7 @@ class MegaHardware : public Hardware {
   uint32_t nowMs() const override { return millis(); }
   Inputs inputs() override {
     return {digitalRead(kFaultPin) == LOW,
-            digitalRead(A5) == HIGH || digitalRead(A8) == HIGH};
+            digitalRead(A5) == HIGH, digitalRead(A8) == HIGH};
   }
   void outputsOff() override {
     for (uint8_t i = 0; i < 22; ++i) digitalWrite(kMotorPins[i], LOW);

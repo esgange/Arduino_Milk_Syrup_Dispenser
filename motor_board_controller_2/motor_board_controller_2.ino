@@ -31,7 +31,7 @@ class MegaHardware : public Hardware {
   uint32_t nowMs() const override { return millis(); }
   Inputs inputs() override {
     return {digitalRead(kFaultPin) == LOW,
-            digitalRead(A5) == HIGH || digitalRead(A8) == HIGH};
+            digitalRead(A5) == HIGH, digitalRead(A8) == HIGH};
   }
   void outputsOff() override {
     for (uint8_t i = 0; i < 22; ++i) digitalWrite(kMotorPins[i], LOW);

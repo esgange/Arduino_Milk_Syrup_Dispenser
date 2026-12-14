@@ -25,7 +25,7 @@ struct Command {
   uint16_t durationX10 = 0;
   uint16_t flags = 0;
 };
-struct Inputs { bool motorFault; bool leak; };
+struct Inputs { bool motorFault; bool leak1; bool leak2; };
 struct ScaleSample {
   uint16_t weightX10, dose, number;
   uint8_t flags;
@@ -100,6 +100,12 @@ class Controller {
   uint16_t weight_ = 0, slowAt_ = 0, stopAt_ = 0;
   bool desiredHigh_ = false, railHigh_ = false, startup_ = false;
   bool healthy_ = false, qualified_ = false, started_ = false;
+  struct FaultTimer {
+    uint32_t since = 0;
+    bool timing = false;
+    bool update(bool asserted, uint32_t now, uint32_t debounceMs);
+  };
+  FaultTimer motorFault_, leak1_, leak2_;
   uint16_t nextId_ = 1, lastModbusId_ = 0, dose_ = 0, sampleNo_ = 0;
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
@@ -107,7 +113,7 @@ class Controller {
   void cancelStartup();
   void releaseScale();
   bool pollScale(bool& fresh);
-  uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
+  uint32_t bootAt_ = 0, healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
   uint32_t motorOffMs_ = 0;
   uint32_t runAt_ = 0, lastPoll_ = 0, limitMs_ = 0, elapsedMs_ = 0;
   void latch(Error error);

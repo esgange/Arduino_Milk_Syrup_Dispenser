@@ -24,7 +24,7 @@ struct Fake : Hardware {
     sounding = on;
     if (on) ++pulses;
   }
-  Inputs input = {false, false};
+  Inputs input = {};
   ScaleSample sample = {0, 0, 0, scale_v2::Valid};
   uint16_t next = 1;
   bool frozen = false, saveOk = true;
@@ -47,7 +47,7 @@ struct Fake : Hardware {
     assert(ch >= 1 && ch <= 23);
     assert(active == 0);
     assert(now - relayAt >= kRelaySettleMs);
-    assert(!input.motorFault && !input.leak);
+    assert(!input.motorFault && !input.leak1 && !input.leak2);
     active = ch; ++starts;
   }
   void selectRail(bool h) override {
@@ -196,12 +196,17 @@ static void testFaultsEveryPhase() {
       for (bool leak : {false, true}) {
         Rig r; assert(r.c.execute(operation) == None); r.advance(after);
         const unsigned starts = r.hw.starts;
-        r.hw.input = {!leak, leak}; r.c.tick();
-        assert(!r.hw.active && r.c.fault() == (leak ? LeakFault : MotorFault));
-        assert(r.c.execute(trigger()) == r.c.fault());
-        assert(r.c.execute(cmd(Clear)) == r.c.fault());
+        r.hw.input = {!leak, leak, false}; r.c.tick();
+        assert(r.c.fault() == None && r.hw.starts == starts);
+        r.advance(leak ? 3000 : 1000);
+        // Timed runs that cannot start still expire at their original deadline.
+        const bool timedOut = operation.opcode != Dispense && after < 150 && (leak || after != 0);
+        const Error expected = timedOut ? Timeout : leak ? LeakFault : MotorFault;
+        assert(!r.hw.active && r.c.fault() == expected);
+        assert(r.c.execute(trigger()) == expected);
+        assert(r.c.execute(cmd(Clear)) == expected);
         r.advance(6000); assert(r.hw.starts == starts && !r.hw.active);
-        r.hw.input = {false, false}; r.c.tick();
+        r.hw.input = {}; r.c.tick();
         assert(r.c.execute(cmd(Clear)) == NotReady);
         r.advance(499); assert(r.c.execute(cmd(Clear)) == NotReady);
         r.advance(1); assert(r.c.execute(cmd(Clear)) == None);
@@ -209,6 +214,89 @@ static void testFaultsEveryPhase() {
       }
     }
   }
+}
+static void testFaultDebounce() {
+  for (uint32_t boot : {0u, UINT32_MAX - 1250u}) {
+    for (int source = 0; source < 3; ++source) {
+      const Inputs asserted = {source == 0, source == 1, source == 2};
+      const uint32_t limit = source == 0 ? 1000 : 3000;
+      Rig r(true, boot);
+      assert(r.c.execute(trigger(11, 150)) == None);
+      r.advance(150); assert(r.hw.active == 16);
+      const unsigned pulses = r.hw.pulses;
+      // Two nearly full pulses separated by a single healthy sample.
+      for (int i = 0; i < 2; ++i) {
+        r.hw.input = asserted; r.c.tick(false);
+        r.advance(limit - 1);
+        assert(r.hw.active == 16 && r.c.execute(cmd(Status)) == None);
+        r.hw.input = {}; r.c.tick();
+        r.advance(1); assert(r.c.fault() == None && r.hw.pulses == pulses);
+      }
+      r.hw.input = asserted; r.c.tick();
+      r.advance(limit - 1, false);
+      assert(r.hw.active == 16 && r.c.fault() == None && r.hw.pulses == pulses);
+      r.advance(1, false);
+      assert(r.c.fault() == (source == 0 ? MotorFault : LeakFault));
+      assert(!r.hw.active && r.hw.sounding && r.hw.starts == 1);
+      r.hw.input = {}; r.c.tick(); r.advance(499);
+      assert(r.c.execute(cmd(Clear)) == NotReady);
+      r.advance(1); assert(r.c.execute(cmd(Clear)) == None);
+    }
+  }
+  // One sensor can clear while the other's independent interval is in progress.
+  Rig overlap;
+  overlap.hw.input.leak1 = true; overlap.c.tick(); overlap.advance(2000);
+  overlap.hw.input.leak2 = true; overlap.c.tick(); overlap.advance(900);
+  overlap.hw.input.leak1 = false; overlap.c.tick(); overlap.advance(2099);
+  assert(overlap.c.fault() == None && overlap.hw.high);
+  overlap.advance(1); assert(overlap.c.fault() == LeakFault && !overlap.hw.high);
+  // If both thresholds land on one tick, keep leak priority.
+  Rig both;
+  both.hw.input.leak2 = true; both.c.tick(); both.advance(2000);
+  both.hw.input.motorFault = true; both.c.tick(); both.advance(1000);
+  assert(both.c.fault() == LeakFault);
+}
+
+static void testPendingFaultGuards() {
+  Fake boot; boot.input.motorFault = true;
+  Controller c(boot); c.begin();
+  boot.now = 900; c.tick(); assert(!boot.high && c.fault() == None);
+  boot.input = {}; c.tick();
+  boot.now = 1399; c.tick(); assert(!boot.high);
+  boot.now = 1400; c.tick(); assert(boot.high);
+  boot.now = 19500; boot.input.leak2 = true; c.tick();
+  boot.now = 19999; c.tick(); assert(boot.high);
+  boot.now = 20000; c.tick(false); assert(!boot.high);
+  boot.input = {}; c.tick(); boot.now += 1000; c.tick();
+  assert(!boot.high && boot.relays == 2 && c.fault() == None);
+
+  Rig idle; idle.hw.input.leak2 = true;
+  assert(idle.c.execute(trigger()) == NotReady && idle.c.execute(cmd(Clear)) == NotReady);
+  assert(idle.c.fault() == None && !idle.hw.saves);
+  idle.hw.input = {}; idle.c.tick(); idle.advance(499);
+  assert(idle.c.execute(trigger()) == NotReady);
+  idle.advance(1); assert(idle.c.execute(trigger()) == None);
+  idle.advance(149); idle.hw.input.motorFault = true; idle.advance(1);
+  assert(!idle.hw.starts && idle.c.fault() == None);
+  idle.hw.input = {}; idle.c.tick(); idle.advance(499);
+  assert(!idle.hw.starts); idle.advance(1); assert(idle.hw.active == 16);
+  idle.hw.input.leak1 = true; idle.advance(1);
+  assert(idle.c.execute(cmd(Abort)) == Aborted && !idle.hw.active);
+
+  // A pending physical fault must never postpone an independent scale stop.
+  Rig scale; startDispense(scale);
+  scale.hw.input.leak1 = true; scale.hw.readOk = false;
+  scale.advance(50);
+  assert(scale.c.fault() == ScaleFault && !scale.hw.active);
+  Rig timeout; auto run = dispense(); run.timeoutS = 4;
+  assert(timeout.c.execute(run) == None); timeout.advance(3250);
+  timeout.hw.input.motorFault = true; timeout.advance(750);
+  assert(timeout.c.fault() == Timeout && !timeout.hw.active);
+  Rig dose; startDispense(dose); dose.hw.input.leak2 = true;
+  dose.hw.sample.weightX10 = 1000; dose.advance(50);
+  assert(!dose.hw.active && dose.c.phase() == Phase::Finishing);
+  dose.advance(500); assert(!dose.c.busy() && dose.c.fault() == None);
+  dose.advance(2451); assert(dose.c.fault() == LeakFault);
 }
 static void testScaleAndTare() {
   Rig failedArm; failedArm.hw.armOk = false;
@@ -229,6 +317,8 @@ static void testScaleAndTare() {
   assert(bad.c.fault() == ScaleFault && !bad.hw.active);
   Rig inRead; assert(inRead.c.execute(dispense()) == None); inRead.advance(3200);
   inRead.hw.faultDuringRead = true; inRead.advance(50);
+  assert(inRead.c.fault() == None && !inRead.hw.starts);
+  inRead.advance(1000);
   assert(inRead.c.fault() == MotorFault && !inRead.hw.starts);
   Rig late; assert(late.c.execute(dispense()) == None); late.advance(3200);
   late.hw.readDelay = 10000; late.advance(50);
@@ -295,9 +385,10 @@ static void testSlowdownStops() {
   }
   for (Error fault : {LeakFault, MotorFault, ScaleFault}) {
     Rig r; beginSlowdown(r); r.advance(499);
-    r.hw.input = {fault == MotorFault, fault == LeakFault};
+    r.hw.input = {fault == MotorFault, fault == LeakFault, false};
     r.hw.readOk = fault != ScaleFault;
-    r.advance(1000);
+    r.c.tick();
+    r.advance(fault == LeakFault ? 3000 : 1000);
     assert(r.c.fault() == fault && r.hw.starts == 1 && !r.hw.high && r.hw.relays == 4);
     assert(r.c.execute(cmd(Abort)) == fault);
   }
@@ -525,25 +616,33 @@ static void testBuzzerRunsAndStops() {
   }
 }
 static void testBuzzerRepeatingAlarms() {
-  Fake wet; wet.input.leak = true;
+  Fake wet; wet.input.leak1 = true;
   Controller bootFault(wet); bootFault.begin();
+  wet.now = 2999; bootFault.tick();
+  assert(!wet.sounding && !wet.high && bootFault.fault() == None);
+  wet.now = 3000; bootFault.tick();
   assert(wet.sounding && !wet.high && bootFault.fault() == LeakFault);
-  wet.input.leak = false; bootFault.tick();
-  wet.now = 500; bootFault.tick();
+  wet.input.leak1 = false; bootFault.tick();
+  wet.now += 300; bootFault.tick(); assert(!wet.sounding);
+  wet.now += 200; bootFault.tick();
   assert(wet.sounding && !wet.high && !wet.starts);
   // Clearing mid-pulse stops the alarm, then plays the two clear chirps.
   assert(bootFault.execute(cmd(Clear)) == None && !wet.sounding);
-  wet.now = 650; bootFault.tick(); assert(wet.sounding);
-  wet.now = 700; bootFault.tick(); assert(!wet.sounding);
-  wet.now = 850; bootFault.tick(); assert(wet.sounding);
-  wet.now = 900; bootFault.tick(); assert(!wet.sounding);
-  wet.now = 10000; bootFault.tick(); assert(!wet.sounding && !wet.high);
+  wet.now += 150; bootFault.tick(); assert(wet.sounding);
+  wet.now += 50; bootFault.tick(); assert(!wet.sounding);
+  wet.now += 150; bootFault.tick(); assert(wet.sounding);
+  wet.now += 50; bootFault.tick(); assert(!wet.sounding);
+  wet.now += 10000; bootFault.tick(); assert(!wet.sounding && !wet.high);
   for (bool leak : {false, true}) {
     Rig r(true, UINT32_MAX - 1600);
-    assert(r.c.execute(rinse()) == None);
+    auto run = rinse(); run.durationX10 = 50;
+    assert(r.c.execute(run) == None);
     r.advance(200); assert(r.hw.active == 23);
-    r.hw.input = {!leak, leak};
+    r.hw.input = {!leak, leak, false};
     r.c.tick(false);
+    r.advance(leak ? 2999 : 999, false);
+    assert(r.hw.active == 23 && !r.hw.sounding && r.c.fault() == None);
+    r.advance(1, false);
     const Error error = leak ? LeakFault : MotorFault;
     assert(!r.hw.active && r.c.fault() == error);
     const unsigned count = leak ? 3 : 5, width = leak ? 300 : 50;
@@ -557,7 +656,7 @@ static void testBuzzerRepeatingAlarms() {
       assert(!r.hw.sounding && r.hw.pulses == pulses);
       r.advance(1, false); assert(r.hw.sounding);
     }
-    r.hw.input = {false, false}; r.c.tick();
+    r.hw.input = {}; r.c.tick();
     assert(r.c.execute(cmd(Clear)) == NotReady);
     r.advance(500);
     assert(r.c.execute(cmd(Clear)) == None);
@@ -565,16 +664,19 @@ static void testBuzzerRepeatingAlarms() {
     const unsigned pulses = r.hw.pulses;
     r.advance(21000); assert(!r.hw.sounding && r.hw.pulses == pulses);
   }
-  // A leak overrides a sounding startup code, with a gap between them.
-  Rig r; r.hw.input.leak = true; r.c.tick();
-  assert(!r.hw.sounding && !r.hw.high);
+  // Confirm a leak during a test beep. The alarm follows a quiet gap.
+  Rig r; r.hw.input.leak1 = true; r.c.tick();
+  r.advance(2990); assert(r.c.testBeep() == None && r.hw.sounding);
+  r.advance(10); assert(!r.hw.sounding && !r.hw.high);
   r.advance(149); assert(!r.hw.sounding); r.advance(1);
   expectBeeps(r, 3, 300);
   // Physical alarms can still be heard after a prior software stop.
   Rig stopped; stopped.advance(250); stopped.c.execute(cmd(Abort));
   expectBeeps(stopped, 2, 300);
-  stopped.hw.input.motorFault = true; stopped.c.tick(); expectBeeps(stopped, 5, 50);
-  stopped.hw.input.leak = true; stopped.c.tick(); expectBeeps(stopped, 3, 300);
+  stopped.hw.input.motorFault = true; stopped.c.tick(); stopped.advance(1000);
+  expectBeeps(stopped, 5, 50);
+  stopped.hw.input.leak1 = true; stopped.c.tick(); stopped.advance(3000);
+  expectBeeps(stopped, 3, 300);
   assert(stopped.c.fault() == Aborted);
 }
 static void testManualStartupWindow() {
@@ -601,11 +703,14 @@ static void testManualStartupWindow() {
   for (bool leak : {true, false}) {
     for (bool atBoot : {true, false}) {
       Fake hw; Controller c(hw);
-      if (atBoot) hw.input = {!leak, leak};
+      if (atBoot) hw.input = {!leak, leak, false};
       c.begin(); hw.now = 500; c.tick(); assert(hw.high == !atBoot);
-      hw.input = {!leak, leak}; c.tick(false);
+      hw.input = {!leak, leak, false}; c.tick(false);
+      hw.now = (atBoot ? 0 : 500) + (leak ? 2999 : 999);
+      c.tick(); assert(hw.high == !atBoot && c.fault() == None);
+      ++hw.now; c.tick(false);
       assert(!hw.high && !hw.starts && c.fault() == (leak ? LeakFault : MotorFault));
-      hw.input = {false, false}; c.tick(); hw.now += 500;
+      hw.input = {}; c.tick(); hw.now += 500;
       assert(c.execute(cmd(Clear)) == None);
       hw.now += 1000; c.tick(); assert(!hw.high && !hw.starts);
     }
@@ -653,10 +758,14 @@ static void testManualLowAfterRun() {
     r.advance(1, false); assert(!r.hw.high && r.hw.relays == 2);
   }
   for (Error error : {Aborted, LeakFault, MotorFault}) {
-    Rig r; assert(r.c.execute(rinse()) == None);
+    Rig r; auto run = rinse(); run.durationX10 = 50;
+    assert(r.c.execute(run) == None);
     r.advance(150); assert(r.hw.active == 23 && r.hw.high);
     if (error == Aborted) assert(r.c.execute(cmd(Abort)) == Aborted);
-    else { r.hw.input = {error == MotorFault, error == LeakFault}; r.c.tick(); }
+    else {
+      r.hw.input = {error == MotorFault, error == LeakFault, false}; r.c.tick();
+      r.advance(error == MotorFault ? 1000 : 3000);
+    }
     assert(!r.hw.active && r.hw.high && r.c.fault() == error);
     r.advance(99); assert(r.hw.high);
     r.advance(1); assert(!r.hw.high && r.hw.starts == 1);
@@ -799,10 +908,10 @@ static void testUsbHelpFaultsAndInvalid() {
   assert(!r.c.busy());
   feedUsb(usb, (std::string(200, 'x') + "\n").c_str());
   assert(drainUsb(usb).find("Invalid command. Type help.\r\n") != std::string::npos);
-  feedUsb(usb, "trigger Milk1 1\r"); drainUsb(usb);
+  feedUsb(usb, "trigger Milk1 5\r"); drainUsb(usb);
   feedUsb(usb, "\n"); assert(!usb.hasOutput());
   r.advance(150); assert(r.hw.active == 16);
-  r.hw.input.leak = true; r.c.tick();
+  r.hw.input.leak1 = true; r.c.tick(); r.advance(3000);
   feedUsb(usb, "@status\n");
   const auto fault = drainUsb(usb);
   assert(fault.find("error=3 error_name=LeakFault") != std::string::npos);
@@ -857,10 +966,12 @@ static void testResetAndOperatorConsole() {
   feedUsb(display, "status\n"); assert(drainUsb(display) == "IDLE | speed=HIGH\r\n");
   dose.advance(kMotorOffBeforeRelayMs);
   feedUsb(display, "status\n"); assert(drainUsb(display) == "IDLE | speed=LOW\r\n");
-  Fake wet; wet.input.leak = true;
+  Fake wet; wet.input.leak1 = true;
   Controller blocked(wet); blocked.begin(); UsbConsole warning(blocked); warning.begin();
-  assert(drainUsb(warning).find("Boot | FAULT LeakFault | Manual HIGH blocked\r\n") != std::string::npos);
+  assert(drainUsb(warning).find("Boot | IDLE\r\n") != std::string::npos);
   wet.now = 500; blocked.tick(); assert(!wet.high && !wet.active);
+  wet.now = 3000; blocked.tick(); warning.service();
+  assert(drainUsb(warning) == "FAULT LeakFault | Manual HIGH blocked\r\n");
 }
 static void testFreshSamples() {
   for (uint32_t stopAt : {0u, 3050u, 3100u, 3250u, 3300u}) {
@@ -1042,12 +1153,13 @@ static void testStress() {
 int main(int argc, char** argv) {
   if (argc == 2 && !strcmp(argv[1], "--stress")) { testStress(); return 0; }
   testMapping(); testCommissioningAndValidation(); testInterlockAndTiming();
-  testFaultsEveryPhase(); testScaleAndTare(); testDispenseAndNoRestart();
+  testFaultsEveryPhase(); testFaultDebounce(); testPendingFaultGuards();
+  testScaleAndTare(); testDispenseAndNoRestart();
   testSlowdownStops(); testStarvationAndWrap(); testModbus(); testReceiveAndCli(); testFuzz();
   testManualStartupWindow(); testManualCommandHandoff(); testManualLowAfterRun();
   testBuzzerStartupAndUsb(); testBuzzerRunsAndStops(); testBuzzerRepeatingAlarms();
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
   testResetAndOperatorConsole(); testFreshSamples(); testTransactions(); testLongUptimeAndFragments(); testJournal();
-  puts("PASS: 27 test groups, including buzzer patterns, resets, USB and 60,000 malformed/random Modbus frames");
+  puts("PASS: 29 test groups, including debounce, buzzer patterns, resets, USB and 60,000 malformed/random Modbus frames");
 }

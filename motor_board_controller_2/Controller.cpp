@@ -79,6 +79,8 @@ void Controller::begin() {
   railHigh_ = false;
   nextId_ = hw_.restoreNextId();
   lastModbusId_ = 0;
+  motorFault_ = leak1_ = leak2_ = FaultTimer{};
+  bootAt_ = hw_.nowMs();
   startup_ = commissioned_;
   checkInputs();
 }
@@ -112,18 +114,32 @@ void Controller::latch(Error error) {
   }
 }
 
+bool Controller::FaultTimer::update(bool asserted, uint32_t now, uint32_t debounceMs) {
+  if (asserted && !timing) since = now;
+  timing = asserted;
+  return timing && now - since >= debounceMs;
+}
+
 bool Controller::checkInputs() {
   const Inputs input = hw_.inputs();
-  if (input.motorFault || input.leak) {
+  const uint32_t now = hw_.nowMs();
+  // Always sample all three. Alternating wet probes cannot share elapsed time.
+  const bool motor = motorFault_.update(input.motorFault, now, kMotorFaultDebounceMs);
+  const bool leak1 = leak1_.update(input.leak1, now, kLeakDebounceMs);
+  const bool leak2 = leak2_.update(input.leak2, now, kLeakDebounceMs);
+  if (input.motorFault || input.leak1 || input.leak2) {
+    // A pending input blocks new enables and clear immediately. Keep servicing
+    // any existing operation and its deadlines until a fault is confirmed.
     healthy_ = qualified_ = false;
-    latch(input.leak ? LeakFault : MotorFault);
+    if (!motor && !leak1 && !leak2) return true;
+    latch(leak1 || leak2 ? LeakFault : MotorFault);
     return false;
   }
   if (!healthy_) {
     healthy_ = true;
-    healthySince_ = hw_.nowMs();
+    healthySince_ = now;
   }
-  if (!qualified_ && hw_.nowMs() - healthySince_ >= kHealthyBeforeClearMs)
+  if (!qualified_ && now - healthySince_ >= kHealthyBeforeClearMs)
     qualified_ = true;
   return true;
 }
@@ -171,7 +187,7 @@ Error Controller::execute(const Command& c, bool modbus) {
     if (startup_) buzzer_.stop();
     cancelStartup();
     if (busy()) return Busy;  // CLEAR is not a substitute for ABORT.
-    if (!healthy_) return fault_;
+    if (!healthy_ && fault_ != None) return fault_;
     if (!qualified_) return NotReady;
     hw_.outputsOff();
     releaseScale();
@@ -338,14 +354,13 @@ void Controller::tick(bool allowScaleIo) {
   checkInputs();
   buzzer_.service();  // Also runs while the RS-485 transmitter is draining.
   if (startup_) {
-    // Any unhealthy sample cancels startup permanently, so healthySince_ is
-    // still the boot timestamp. Expiry also runs during serial transmission.
-    const uint32_t age = hw_.nowMs() - healthySince_;
+    // Input chatter must never extend the 20 s window or reopen it later.
+    const uint32_t age = hw_.nowMs() - bootAt_;
     if (age >= kManualHighEndMs) {
       const bool wasHigh = railHigh_;
       cancelStartup();
       if (wasHigh) buzzer_.play(1, Buzzer::Long);
-    } else if (allowScaleIo && !railHigh_ && age >= kHealthyBeforeClearMs) {
+    } else if (allowScaleIo && !railHigh_ && qualified_) {
       selectRail(true);
       buzzer_.play(2, Buzzer::Short);
     }
@@ -371,6 +386,7 @@ void Controller::tick(bool allowScaleIo) {
   now = hw_.nowMs();
   switch (phase_) {
     case Phase::DeadTime:
+      if (desiredHigh_ && !qualified_) return;
       if (now - phaseAt_ >= motorOffMs_) {
         selectRail(desiredHigh_);
         phase_ = Phase::RelaySettle;
@@ -378,7 +394,7 @@ void Controller::tick(bool allowScaleIo) {
       }
       break;
     case Phase::RelaySettle:
-      if (now - phaseAt_ >= kRelaySettleMs) {
+      if (qualified_ && now - phaseAt_ >= kRelaySettleMs) {
         // Initial start and LOW restart both require a new filtered sample
         // at or after relay settling. Cached replies never authorize motion.
         if (operation_ == Dispense && !fresh) return;

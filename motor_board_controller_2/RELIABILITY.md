@@ -49,8 +49,9 @@ is no additional cup capacity setting or per-recipe timeout.
 | Scale button during a dose | Local tare and calibration are locked until cancellation or 1 s without polls. The [scale protocol](../dispenser_slave_scale_feedback/README.md) reports sensor faults and preserves the target hit across reads. |
 | Late or incomplete commands | A pending trigger or rinse expires at 1 s. An incomplete USB line expires at 2 s and is discarded through its delimiter. A saturated Mega receive ring or 50 ms RS-485 transmit stall latches LinkFault. |
 | Repeated Modbus start | The Mega requires the next ID from 0x010B. USB starts also advance it. Check 0x010C on every completion poll. IDs wrap from 65535 to 1. Discard old queued requests on restart and never replay a saved command. |
+| Motor and leak inputs | The motor fault needs 1 s of continuous assertion. Each leak sensor needs 3 s independently. A running output may continue during this time. New starts, restarts and clear require 500 ms of healthy inputs. See [fault debounce](README.md#fault-debounce). |
 | Abort or fault | The Mega stops its outputs and blocks new runs until `clear` succeeds or the board resets. |
-| Reset during or after a run | The Mega clears old faults, starts idle and never resumes a run. Active fault inputs can immediately trip again. With healthy inputs manual speed goes HIGH at 0.5 s and returns to LOW at 20 s unless a run or stop intervenes. |
+| Reset during or after a run | The Mega clears old faults, starts idle and never resumes a run. Active inputs block manual HIGH while their debounce timers run. With healthy inputs manual speed goes HIGH at 0.5 s and returns to LOW at 20 s unless a run or stop intervenes. |
 
 ### After a stop or lost reply
 

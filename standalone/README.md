@@ -23,6 +23,11 @@ button can run a motor independently, even during abort. Read the
 [manual button and relay notes](../motor_board_controller_2/README.md#manual-buttons-and-the-startup-relay)
 before testing. A timed trigger or rinse must start within 1 s of acceptance.
 
+[Fault debounce](../motor_board_controller_2/README.md#fault-debounce) requires
+1 second of continuous motor fault or 3 seconds on either individual leak
+sensor. Running outputs may continue during debounce. New starts, restarts
+and `clear` require all inputs healthy for 500 ms.
+
 `abort` immediately reports the latched fault (normally Aborted, error 8)
 and blocks new starts until `clear` succeeds or the board resets. During dispensing, the motor
 stops for 500 ms before the relay selects LOW and remains off for another
@@ -30,9 +35,9 @@ stops for 500 ms before the relay selects LOW and remains off for another
 
 Disconnect external motor power before uploading. Select Arduino Mega or Mega
 2560 / ATmega2560, using Arduino AVR Boards 1.8.6. The standalone sketch compiled
-with 21,430 bytes of flash and 3,478 bytes of static RAM. The
+with 21,972 bytes of flash and 3,497 bytes of static RAM. The
 [previous upload](../motor_board_controller_2/BOARD-REFERENCE-20261214.md#reset-and-manual-speed-update)
-predates the buzzer update.
+predates the buzzer and debounce updates.
 
 After a successful manual upload, open Serial Monitor at 115200 baud / New Line.
 Startup prints the command guide and `Boot | IDLE` or a named fault.

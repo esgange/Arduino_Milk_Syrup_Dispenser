@@ -6,7 +6,13 @@
 #define __AVR_ATmega2560__ 1
 bool pins[100] = {};
 unsigned starts = 0;
-int digitalRead(int pin) { return pin == mbc2::kFaultPin; }
+bool motorFaultInput = false, wet1 = false, wet2 = false;
+int digitalRead(int pin) {
+  if (pin == mbc2::kFaultPin) return !motorFaultInput;
+  if (pin == A5) return wet1;
+  if (pin == A8) return wet2;
+  return LOW;
+}
 void digitalWrite(int pin, int level) {
   for (auto motor : mbc2::kMotorPins)
     if (pin == motor && level) ++starts;
@@ -129,6 +135,17 @@ int main() {
   assert(!pins[31] && controller.fault() == LinkFault);
   Serial.send("rinse 1\n"); step(50); assert(!pins[49]);
   clear();
+  // Exercise the production input pins and both tick paths in each loop.
+  Serial.send("rinse 10\n"); step(200); assert(pins[49]);
+  wet1 = true; step(2000);
+  wet1 = false; wet2 = true; step(3000);
+  assert(pins[49] && controller.fault() == None);
+  step(1); assert(!pins[49] && controller.fault() == LeakFault && pins[A4]);
+  wet2 = false; step(501); clear();
+  motorFaultInput = true; step(1000);
+  assert(controller.fault() == None);
+  step(1); assert(controller.fault() == MotorFault);
+  motorFaultInput = false; step(501); clear();
   // RS-485 completion bit stuck low. Release DE, stop and service a waiting USB abort.
   Serial.send("rinse 5\n"); step(180); assert(pins[49]);
   transmitting = true; txStarted = now; UCSR1A = 0; pins[17] = true;

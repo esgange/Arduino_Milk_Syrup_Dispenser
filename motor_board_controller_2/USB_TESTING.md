@@ -10,8 +10,8 @@ USB reset check. The buzzer feature in this revision has been tested in simulati
 Read the [v3 upgrade checklist](RELIABILITY.md) first. Use the matching Nano
 Every scale firmware on both units and update the reference master if used.
 A reset clears prior faults and discards the previous operation. Check the
-amount already delivered before sending any new request. An active leak or
-motor fault at startup will trip again.
+amount already delivered before sending any new request. A persistent leak or
+motor fault at startup will trip again after [debounce](README.md#fault-debounce).
 
 ## Manual Arduino IDE upload
 
@@ -60,9 +60,12 @@ The first speed change occurs at 0.5 s and the second at 20 s from
 controller startup. The speed describes the Mega's selection. There is no
 feedback from the relay contacts. Motor and rinser outputs remain off.
 A parallel button can still run a motor. A new run takes over the speed.
-`clear`, `abort` or a new fault ends the manual window. A live fault
-at startup gives a specific reason such as
-`Boot | FAULT LeakFault | Manual HIGH blocked`.
+`clear`, `abort` or a new fault ends the manual window. An asserted input
+at boot keeps speed LOW. The boot line can show `Boot | IDLE` while a
+fault is pending. After 1 s of continuous motor fault or 3 s on either
+individual leak sensor, expect a fault such as
+`FAULT LeakFault | Manual HIGH blocked`. A new start during qualification
+returns `NotReady`. Use `status` to check the current latched fault.
 
 The reset button, a power interruption that restarts the board and a
 watchdog reset all start a fresh session. An old `Aborted` or `Interrupted`
@@ -265,10 +268,10 @@ make stress
 make compile
 ```
 
-The C++ suite runs 27 test groups against Controller, Protocol and UsbConsole
+The C++ suite runs 29 test groups against Controller, Protocol and UsbConsole
 under ASan/UBSan. These cover 60,000 malformed/random Modbus frames, USB reply
 preservation, the slowdown rest, immediate abort, Busy rejection, beep timing,
-alarm priority, timer wrap and fault cases.
+alarm priority, independent input debounce, timer wrap and fault cases.
 The integrated simulation runs the Mega and Nano sketches together with simulated
 GPIO, I²C, EEPROM and HX711 readings. The optional `make stress` target runs
 a million dispensing cycles with simulated feedback. The Python suite uses simulated serial/time to check startup, parsing, acceptance

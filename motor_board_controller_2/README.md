@@ -63,8 +63,10 @@ The reset button, a power drop that resets the Mega, a watchdog reset and
 a reset on opening USB all start the same way. The Mega switches all 23
 load outputs off, forgets the previous operation and clears all past faults.
 It keeps the next transaction ID to reject duplicate starts. The previous
-operation never resumes. A new leak or motor fault input immediately
-latches a new fault, even at boot.
+operation never resumes. At boot an asserted input keeps speed LOW
+while its [debounce timer](#fault-debounce) runs. A brief pulse can
+delay manual HIGH until the inputs have been healthy for 500 ms.
+The 20-second window still ends at the original time.
 
 `help`, `list`, `status` and Modbus status polls leave the timer alone.
 Invalid or rejected starts do too. An accepted start, `clear`, `abort` or
@@ -111,7 +113,7 @@ amount separately.
 Motor and leak patterns repeat from the start of each sequence until a
 successful `clear` or reset. A leak has audible priority over a motor fault.
 Either can replace an earlier sound, while `status` keeps the first latched
-fault. An active physical input trips again at boot. Repeated polls, failed
+fault. The alarm starts when the input passes debounce. Repeated polls, failed
 clear attempts and a second abort cannot mute or restart an alarm.
 
 Send `beep` over USB for one short test beep while idle. It leaves the
@@ -121,10 +123,31 @@ no sound for status polls, help, list, rejected commands or clearing an
 already idle controller. Timing uses unsigned elapsed milliseconds and
 runs alongside the controller without a delay loop or sound queue.
 
+## Fault debounce
+
+| Input | Continuous assertion required | Result |
+| --- | --- | --- |
+| Motor controller | 1 second | `MotorFault` |
+| Leak sensor 1 | 3 seconds | `LeakFault` |
+| Leak sensor 2 | 3 seconds | `LeakFault` |
+
+Each timer starts on the first active sample. A healthy sample resets only
+that input's timer. Time on one leak sensor never counts toward the other.
+The controller stops its outputs and latches the fault on the first
+active sample at or beyond the threshold. A simultaneous motor and leak
+trip reports the leak first.
+
+**An already running output can stay on during debounce.** Normal cutoff,
+scale checks, timeouts and immediate `abort` still apply. Timing continues
+across phases and into idle. A shorter pulse causes no latched input fault
+or alarm. It still blocks new starts, motor restarts and `clear` until all
+inputs have been healthy for 500 ms. An accepted operation keeps its
+original deadlines while waiting. A timed start that cannot run within
+one second will still time out.
+
 ## Operating behavior
 
 - All motor/rinser output latches are set LOW before their pin direction is enabled. D23 starts LOW, then follows the startup window above. External enable pull-downs and interlocks are still required during bootloader and reset intervals.
-- All starts require healthy inputs for 500 ms. Any sampled leak or motor fault stops every commanded load and latches the first fault. There is no old 0.5–3 second running-fault debounce; nuisance trips must be investigated, not bypassed.
 - Faults stop dispensing, triggering, rinsing, and pending starts. Even from idle, `abort` turns off the outputs and latches `Aborted` (status 6, error 8). A prior fault keeps priority. New starts remain blocked until `clear` succeeds or the board resets. Clearing requires no active operation and 500 ms of continuously healthy fault inputs. It never restarts a motor.
 - At startup of an operation the controller holds the motor OFF for 100 ms, selects the supply and waits 50 ms for the relay before starting the motor. The HIGH to LOW transition during dispensing uses a longer rest as described below. These bench timings still need physical verification.
 - `kHighRailRelayLevel = true` retains the old assumption that D23 HIGH selects raw 24 V. Confirm contact polarity on the physical relay before enabling outputs; change this setting if needed. LOW is the existing LM2596 rail, intended approximately 7.5–12 V, with no hardware adjustment made here.

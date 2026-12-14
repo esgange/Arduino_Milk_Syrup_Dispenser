@@ -34,6 +34,8 @@ constexpr uint32_t kRelaySettleMs = 50;
 constexpr uint32_t kTimedStartDeadlineMs = 1000;
 static_assert(kMotorOffBeforeRelayMs + kRelaySettleMs < kTimedStartDeadlineMs,
               "Timed starts need time for relay sequencing");
+constexpr uint32_t kMotorFaultDebounceMs = 1000;
+constexpr uint32_t kLeakDebounceMs = 3000;  // Each sensor has an independent timer.
 constexpr uint32_t kHealthyBeforeClearMs = 500;
 // D23 only. The manual motor buttons drive the enables independently of the Mega.
 constexpr uint32_t kManualHighEndMs = 20000;
