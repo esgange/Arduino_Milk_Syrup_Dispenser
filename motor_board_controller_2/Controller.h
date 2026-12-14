@@ -1,0 +1,73 @@
+#pragma once
+#include "BoardConfig.h"
+
+namespace mbc2 {
+enum Error : uint16_t {
+  None = 0, Busy = 1, MotorFault = 2, LeakFault = 3, ScaleFault = 4,
+  Timeout = 5, BadArgs = 6, InvalidCommand = 7, Aborted = 8,
+  HardwareLocked = 9, NotReady = 10
+};
+enum Opcode : uint16_t { Status = 1, Clear = 2, Abort = 3,
+                         Dispense = 10, Rinse = 11, Trigger = 12 };
+enum class Phase : uint8_t {
+  Idle = 0, Taring = 1, DeadTime = 2, RelaySettle = 3,
+  Running = 4, Finishing = 5, Fault = 6
+};
+struct Command {
+  uint16_t opcode = Status;
+  uint16_t seq = 0;
+  uint16_t motorId = 0;
+  uint16_t targetX10 = 0;
+  uint16_t slowPctX10 = 0;
+  uint16_t softPctX10 = 0;
+  uint16_t timeoutS = 0;
+  uint16_t durationX10 = 0;
+  uint16_t flags = 0;
+};
+struct Inputs { bool motorFault; bool leak; };
+struct ScaleSample { uint16_t weightX10; bool hit; };
+class Hardware {
+ public:
+  virtual ~Hardware() {}
+  virtual uint32_t nowMs() const = 0;
+  virtual Inputs inputs() = 0;
+  virtual void outputsOff() = 0;
+  // Called only after outputsOff and relay settling; channel is 1..23.
+  virtual void outputOn(uint8_t channel) = 0;
+  virtual void selectRail(bool high) = 0;
+  virtual bool armScale(uint8_t scale, uint16_t targetX10) = 0;
+  virtual bool readScale(uint8_t scale, ScaleSample& sample) = 0;
+};
+class Controller {
+ public:
+  explicit Controller(Hardware& hardware, bool commissioned = kHardwareCommissioned)
+      : hw_(hardware), commissioned_(commissioned) {}
+  void begin();
+  void tick(bool allowScaleIo = true);
+  Error execute(const Command& command);
+  void result(Error commandError, uint16_t seq, uint16_t registers[11]) const;
+  bool busy() const { return phase_ != Phase::Idle && phase_ != Phase::Fault; }
+  Phase phase() const { return phase_; }
+  Error fault() const { return fault_; }
+  uint8_t channel() const { return channel_; }
+  uint16_t weight() const { return weight_; }
+ private:
+  Hardware& hw_;
+  const bool commissioned_;
+  Phase phase_ = Phase::Idle;
+  Error fault_ = None;
+  uint16_t operation_ = 0;
+  uint8_t channel_ = 0, scale_ = 0, zeros_ = 0;
+  uint16_t weight_ = 0, slowAt_ = 0, stopAt_ = 0;
+  bool desiredHigh_ = false, lowApplied_ = false;
+  bool healthy_ = false, started_ = false;
+  uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
+  uint32_t runAt_ = 0, lastPoll_ = 0, limitMs_ = 0, elapsedMs_ = 0;
+  void latch(Error error);
+  bool checkInputs();
+  bool deadline();
+  void switchRail(bool high);
+  void finish();
+  static Error validate(const Command& command);
+};
+}  // namespace mbc2

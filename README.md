@@ -1,5 +1,18 @@
 # Arduino Milk/Syrup Dispenser System
 
+## Motor Board Controller 2 — restored 22-motor hardware
+
+The updated Mega firmware is in [`motor_board_controller_2/`](motor_board_controller_2/README.md).
+It uses **Milk1–8 + Sauce1–14**, plus the separate rinser. Sauce15/D47 is not connected on this board.
+Read the [audit and remaining hardware limitations](motor_board_controller_2/AUDIT.md) before use.
+The source now **enables motor commands at the user's request**, while retaining fault shutdowns, timeouts, and the one-motor interlock. Hardware qualification remains pending. The last confirmed upload is the earlier locked build; its [upload record](motor_board_controller_2/UPLOAD-20261105.md) remains available.
+Run `make test` for host regression tests and `make compile` for the Mega build; see the new README for tool setup.
+
+This branch also includes the local edits to the [scale firmware](dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino). The original four sketches are available on `main`.
+The sections below describe that **legacy system**, not commissioning instructions for Controller 2.
+
+## Legacy system
+
 Multi-board setup for portioned dispensing with weigh-scale feedback, a steam wand cleaning module, and an optional Modbus master CLI.
 
 ## Components

@@ -1,0 +1,28 @@
+#pragma once
+#include "Protocol.h"
+
+namespace mbc2 {
+// One reply on the wire and at most one complete input line. Commands execute
+// when received, retaining their result until the previous reply is sent.
+// This is bounded buffering, not support for pipelined/queued motor commands.
+class UsbConsole {
+ public:
+  explicit UsbConsole(Controller& controller) : controller_(controller) {}
+  void begin();
+  bool canReceive() const { return !lineReady_; }
+  void feed(char byte);
+  void service();
+  bool hasOutput() const { return sent_ < length_; }
+  char outputByte() const { return output_[sent_]; }
+  void consumeOutput() { if (hasOutput()) ++sent_; }
+ private:
+  Controller& controller_;
+  LineReceiver line_;
+  bool lineReady_ = false, executed_ = false;
+  uint16_t pendingResult_[11] = {};
+  char output_[640] = {};
+  size_t length_ = 0, sent_ = 0;
+  void status(const uint16_t regs[11], const char* kind, const char* command,
+              const char* acknowledgement, const char* prefix = "");
+};
+}  // namespace mbc2

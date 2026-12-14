@@ -1,0 +1,49 @@
+#pragma once
+#include <stdint.h>
+
+namespace mbc2 {
+// Motor commands enabled at the user's request for supervised testing.
+// This software permission is NOT a declaration of electrical qualification.
+// Set false to restore the communications-only commissioning lock.
+constexpr bool kHardwareCommissioned = true;
+// Legacy assumption, NOT a substitute for measuring the relay's NC/NO wiring.
+constexpr bool kHighRailRelayLevel = true;
+constexpr uint8_t kMotorPins[22] = {
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45};
+constexpr uint8_t kRinserPin = 49;
+constexpr uint8_t kRelayPin = 23;
+constexpr uint8_t kFaultPin = 51;
+constexpr uint8_t kRs485DirectionPin = 17;
+constexpr uint8_t kStatusPin = 13;
+constexpr uint8_t kSlaveId = 1;
+constexpr uint32_t kBaud = 19200;
+constexpr uint8_t kScaleAddresses[2] = {0x2A, 0x2B};
+
+// Conservative starting values; verify coast/discharge time on the real load.
+constexpr uint32_t kMotorOffBeforeRelayMs = 100;
+constexpr uint32_t kRelaySettleMs = 50;
+constexpr uint32_t kHealthyBeforeClearMs = 500;
+constexpr uint32_t kScalePollMs = 50;
+constexpr uint32_t kScaleReadDeadlineMs = 250;
+constexpr uint32_t kTareMinimumMs = 3000;
+constexpr uint32_t kTareDeadlineMs = 5000;
+constexpr uint16_t kTareToleranceX10 = 2;
+constexpr uint8_t kTareZeroSamples = 3;
+constexpr uint32_t kFinishSettleMs = 500;
+constexpr uint32_t kMaxRunMs = 600000;
+constexpr uint16_t kMaxTargetX10 = 9990;
+constexpr uint16_t kVersion = 0x0200;
+
+// Wire protocol IDs are stable; physical channels are 1..22, rinser is 23.
+inline uint8_t channelFromId(uint16_t id) {
+  if (id >= 11 && id <= 18) return static_cast<uint8_t>(id - 10);
+  if (id >= 21 && id <= 34) return static_cast<uint8_t>(id - 12);
+  return 0;
+}
+inline uint16_t idFromChannel(uint8_t ch) {
+  if (ch >= 1 && ch <= 8) return ch + 10;
+  if (ch >= 9 && ch <= 22) return ch + 12;
+  return 0;
+}
+}  // namespace mbc2

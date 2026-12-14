@@ -1,0 +1,152 @@
+# Motor Board Controller 2
+
+Arduino Mega 2560 firmware for the restored Dispenser Motor Controller: **22 motor outputs (Milk1–8 + Sauce1–14), plus one rinser**. Only one of these 23 outputs can be commanded on at a time. This is a new sketch; the original firmware remains unchanged.
+
+For the current USB workflow, start with [USB control, manual Arduino IDE upload, and testing](USB_TESTING.md). The optional [Python console](../tools/dispenser_usb.py) keeps one serial session open and distinguishes acceptance, completion, and faults. The latest USB changes are compiled/tested locally, not uploaded; the last confirmed board upload remains the earlier motor-disabled build.
+
+## Status and motor enable
+
+`BoardConfig.h` now sets `kHardwareCommissioned = true`, at the user's request for a motor-enabled build. Dispense, trigger, and rinse are available over Modbus and USB, subject to normal argument validation, healthy inputs, fault latches, and the single-actuator interlock. This flag is software permission, **not proof of electrical qualification**.
+
+Setting the flag back to `false` and rebuilding restores communications-only operation: starts return `HardwareLocked` (error 9, unless another validation/fault condition takes precedence). The firmware has no remote command to change this setting.
+
+Before applying external motor power, complete the checklist below. A successful build/test does not qualify the board's electrical safety. In particular, the restored schematic connects the **5 V relay coil to LOW**, and its power-input connector and fault-bus logic still require verification. This firmware does not change the PCB, buck converter, or auxiliary supplies.
+
+## Hardware mapping
+
+The authoritative table is [hardware-map.csv](hardware-map.csv), derived from the restored schematic, not the older hardware files committed upstream. Motor outputs are active HIGH, high-side switches; no reverse/PWM control is implemented.
+
+| Function | Mega connection |
+| --- | --- |
+| Milk1–8; Modbus IDs 11–18 | D2, D3, D4, D5, D6, D7, D8, D9 |
+| Sauce1–14; Modbus IDs 21–34 | D10, D11, D12, D25, D27, D29, D31, D33, D35, D37, D39, D41, D43, D45 |
+| Rinser | D49 |
+| Relay/supply selection | D23; optocoupler/transistor drive |
+| Shared motor fault | D51, asserted LOW; input pull-up enabled |
+| Leak 1 input / excitation | A5 / A6; leak inferred HIGH from legacy design |
+| Leak 2 input / excitation | A8 / A9; leak inferred HIGH from legacy design |
+| MAX485 direction, DE + /RE tied | D17; HIGH transmit, LOW receive |
+| RS-485 UART | Serial1: TX D18, RX D19; CN5.1=A, CN5.2=B |
+| I2C | D20=SDA, D21=SCL; Milk scale 0x2A, Sauce scale 0x2B |
+| Status indicator | D13 through R12 to CN32; HIGH while busy |
+| Buzzer | A4 held LOW; direct-drive current not qualified |
+
+D47 is unused and never driven by this sketch. CN2/CN3: pin 1=GND, 2=SCL, 3=SDA, 4=LOW (not 5 V). Mega VIN is also LOW. Driver logic uses the board 5 V rail from the Mega as wired.
+
+CN31 is not an independently scanned GPIO button panel. Its motor-button branches connect into the driver-enable circuitry, not separate MCU input pins; RINSBUTTON has no onward connection in the restored netlist. No fictitious button inputs are implemented. External buttons may bypass software interlocking; verify this electrically.
+
+## Operating behavior
+
+- All motor/rinser output latches are set LOW before their pin direction is enabled. Relay coil starts de-energized. A bootloader/reset interval is outside this sketch's control; external enable pull-downs/interlocks are still required.
+- All starts require healthy inputs for 500 ms. Any sampled leak or motor fault stops every commanded load and latches the first fault. There is no old 0.5–3 second running-fault debounce; nuisance trips must be investigated, not bypassed.
+- Faults stop dispensing, triggering, rinsing, and pending starts. `abort` stops without servicing a pending start first. `clear` is rejected while busy and until fault inputs have been continuously healthy for 500 ms. Clearing does not restart anything.
+- A rail change means: motor OFF, wait 100 ms, change relay, wait 50 ms, then motor ON. These are **initial bench-test values**, not proof that inductive current has decayed. The relay remains in its last position after completion/fault to avoid immediate contact switching under a decaying load.
+- `kHighRailRelayLevel = true` retains the old assumption that D23 HIGH selects raw 24 V. Confirm contact polarity on the physical relay before enabling outputs; change this setting if needed. LOW is the existing LM2596 rail, intended approximately 7.5–12 V, with no hardware adjustment made here.
+- Trigger defaults to LOW; `speed` selects HIGH. Rinse selects HIGH, matching the legacy command. Timed-run duration counts actual output-on time after relay settling. Range: 0.1–600.0 s.
+- Dispense tares/arms the selected scale while all motors are OFF. It waits at least 3 s, then requires three near-zero readings (within 0.2 g and below the stop threshold). No valid tare by 5 s faults. This reduces the old tare race but **is not a freshness/ready handshake**.
+- Dispense starts HIGH, except `slowPct=0` starts LOW. It switches to LOW at `target * slowPct / 100`, using the same off/relay delays. Maximum target is 999.0 g; targets must be positive.
+- `softPct` keeps the legacy *implemented* viscosity curve: early offset = `max(0, 0.25 - 0.005 * softPct)` grams, rounded to 0.1 g (0–0.3 g). The old README's “1.5 g” statement was incorrect. A target/soft threshold or scale hit stops the output; after 500 ms settling the operation completes, even if final weight is slightly below target. There is **no automatic top-up**. Recalibrate recipes and check reported final weight.
+- Dispense timeout is strict: 1–600 integer seconds from command acceptance, including tare and relay delays. Use more than about 3.3 s to allow a normal start. Timeout stops and latches; the old 3-second extra-dose retry is removed.
+- I2C uses 100 kHz, with Wire timeout/reset enabled (5 ms per timed wait). Reads are scheduled every 50 ms. Short/invalid/failed reads stop immediately on return. No read for 250 ms after tare stops dispensing, including when serial traffic starves polling. This detects missing reads, **not frozen values returned by a responsive scale**.
+- USB output and RS-485 transmission are serviced without long blocking prints/flushes. Fault/deadline checks continue while transmitting. No watchdog, independent safety relay, current measurement, or hardware emergency-stop is created by firmware.
+
+## Commands and compatibility
+
+Local USB serial: **115200 baud**. Startup prints the same command guide as `help`,
+followed by a `kind=boot` status line. This is USB debug output only; it does not
+execute commands or write text to the Modbus UART. Commands end in CR or LF:
+
+```text
+help
+list
+status
+clear
+abort
+trigger Milk1 1.0
+trigger Sauce14 1.0 speed
+rinse 1.0
+dispense Milk1 120.0 50.0 50.0 45
+```
+
+Names are case-insensitive; `m1` / `s1` aliases work. Numeric motor selectors in the **local CLI are Mega pin numbers**, preserving legacy behavior: `trigger 25 1` means Sauce4. On the reference master's `d.*` interface, numeric selectors are **Modbus motor IDs** instead. Use names to avoid ambiguity.
+
+Numeric input is strict: at most one decimal place for weights, percentages, durations; integer dispense timeout. Negative, exponent, NaN, trailing-junk, overlong, and control-character commands are rejected. Send one command and wait for its response; this is not a pipelined console. USB responses retain numeric `rc`, `error`, `status`, `phase`, `channel`, `scale`, `weight_x10`, `elapsed_x10`, and `commissioned`, and add `usb=2`, `kind=boot|reply`, `cmd`, `ack`, `error_name`, and `phase_name`. Help/list end with a labelled reply. An unsent reply cannot be overwritten by the next command; a received abort executes before waiting for that reply to drain.
+
+`ack=accepted` means a start was accepted, not completed. Poll `status` for idle/completion or a latched fault; there is no continuous log or unsolicited completion/fault output. A boot/reset is not completion. Weight is the last recorded value, not a fresh idle reading. The Python console serializes polling and commands, never retries a start, and ends an uncertain session instead of automatically reconnecting. See the [USB guide](USB_TESTING.md) for acknowledgement examples, Ctrl-C behavior, and limits when other controllers are present.
+
+### Modbus RTU
+
+Slave 1, Serial1, **19200 8N1**, function **0x17** only. Broadcast writes are ignored. Every request must write the **entire command starting at 0x0000**, and read 1–11 registers wholly inside `0x0100..0x010A`. Invalid lengths/counts/ranges are checked before execution. The normal reference-master request reads all 11 registers. Exceptions: 1=unsupported function, 2=address, 3=quantity/format; bad CRC is silently discarded.
+
+| Opcode | Complete command register values | Quantity |
+| --- | --- | --- |
+| STATUS 1 | `1, seq` | 2 |
+| CLEAR 2 | `2, seq` | 2 |
+| ABORT 3 | `3, seq` | 2 |
+| DISPENSE 10 | `10, seq, motorId, target_x10, slowPct_x10, softPct_x10, timeout_s` | 7 |
+| RINSE 11 | `11, seq, seconds_x10` | 3 |
+| TRIGGER 12 | `12, seq, motorId, seconds_x10, flags` | 5 |
+
+Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
+
+| Result address | Meaning |
+| --- | --- |
+| 0x0100 | Result: 0=OK, 1=FAIL |
+| 0x0101 | Command error (below); STATUS reports the latched fault |
+| 0x0102 | System: 0=idle, 1=active, 2=motor fault, 3=leak fault, 4=scale fault, 5=timeout, 6=aborted |
+| 0x0103 | Sequence echo |
+| 0x0104 | Last weight, g ×10 |
+| 0x0105 | Elapsed time from operation acceptance, seconds ×10; frozen on stop |
+| 0x0106 | Last selected scale: 0=none/rinse, 1=Milk, 2=Sauce |
+| 0x0107 | Phase: 0=idle, 1=taring, 2=dead time, 3=relay settling, 4=running, 5=finishing, 6=fault |
+| 0x0108 | Last selected physical channel: 1–22=motor, 23=rinser, 0=none |
+| 0x0109 | Firmware version: 0x0200 |
+| 0x010A | Actuation-enable flag (USB field `commissioned`): 0=locked, 1=enabled; not electrical certification |
+
+Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, **9=HardwareLocked, 10=NotReady**. An accepted ABORT returns command success with fault status 6; an existing physical fault retains first-fault precedence.
+
+The reference master remains unchanged and works with valid Milk1–8/Sauce1–14 commands. Its Sauce15/ID35 command is now rejected. It may display errors 9/10 without a friendly label. Its sequence is always zero: sequence values are echoed, **not deduplicated**, to preserve compatibility. Never blindly resend a timed-out start request; query status/weight and reconcile first. This protocol does not provide exactly-once dosing.
+
+### Existing scale protocol
+
+Write `'R', target_lo, target_hi`; read `hit_once, weight_lo, weight_hi`. Both quantities are unsigned grams ×10. The scale code uses addresses 0x2A/0x2B; configure one module for each (the committed sketch defaults to 0x2B).
+
+The protocol provides no tare-complete acknowledgement, sample counter, timestamp, sensor-health flag, or calibration-mode flag. A frozen-but-ACKing scale, ignored tare, or unsuitable HX711 timing cannot be conclusively identified. Commission with current limiting, a catch vessel, a verified time limit, and an independent stop. A future scale-firmware/protocol upgrade is a separate task; it was not silently included here.
+
+## Build and tests
+
+Verified with Arduino CLI **1.5.1**, Arduino AVR core **1.8.6**, FQBN `arduino:avr:mega:cpu=atmega2560`; no third-party libraries. Wire comes with the core.
+
+On this workstation the toolchain is project-local in ignored `.tools/`; it does not alter the global Arduino installation:
+
+```sh
+cd "$HOME/Barns Dispenser"
+make test
+make compile
+```
+
+For another workstation, install [Arduino CLI](https://docs.arduino.cc/arduino-cli/installation/), then:
+
+```sh
+arduino-cli core update-index
+arduino-cli core install arduino:avr@1.8.6
+arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 --warnings all motor_board_controller_2
+make test
+```
+
+Host tests require `g++`/make with AddressSanitizer and UndefinedBehaviorSanitizer, plus Python 3.8+. They exercise the same `Controller.cpp`, `Protocol.cpp`, and `UsbConsole.cpp` used in the Mega sketch, with simulated hardware/time. Tests include channel mapping, disabled-actuation defaults, mutual exclusion, relay timing, faults/cancelled starts, scale failures, tare/timeout/soft-cut behavior, timer wrap, malformed CLI input, and 60,000 malformed/random Modbus frames. USB tests cover reply preservation, abort while transmitting, Busy rejection, and completion/fault reporting; Python tests use simulated serial to check synchronization, timeouts, disconnects, reset detection, no retries, and serialized abort/poll handling. No pySerial dependency or physical serial port is needed for tests. They do not simulate electrical behavior or qualify physical UART/I2C timing.
+
+Build output is ignored under `build/mega/`. `make compile` does not upload. On 2026-11-05 the user requested an upload, confirmed external motor power was disconnected, and the locked build was uploaded and verified on the connected Mega. See [UPLOAD-20261105.md](UPLOAD-20261105.md) for the firmware hash, backups, and live serial checks. Motor-powered commissioning remains pending.
+
+## Before applying motor power
+
+1. Verify the restored design and assembled board match [hardware-map.csv](hardware-map.csv). Start with motor power disconnected and check all enables remain LOW on boot, reset, communications, and faults. Check external pull-downs and manual-button behavior.
+2. Resolve the restored 5 V relay coil on LOW; confirm coil voltage and D23 HIGH/LOW contact polarity. Verify a relay change occurs with zero load current, including motor coast/flyback. Increase off/settle intervals if measured behavior requires it.
+3. Qualify the 24 V barrel connection, fuse, wiring, switch current limits, buck thermal/current capacity, and Mega VIN/5 V loading. One 3 A motor does not leave 3 A of additional capacity in an LM2596. No software setting fixes those ratings.
+4. Measure D51 logic levels with an actual driver fault and A5/A8 dry/wet levels. Check faults with every operation, missing-scale/SDA-held-low cases, and commands issued at a pending-start boundary. Confirm no automatic restart.
+5. Calibrate both scales. Verify tare/filter timing, correct address/group, volume/weight accuracy, early cutoff, response to sensor faults, and time limits. Account explicitly for frozen-scale risk.
+6. The source enable flag is already true at the user's request. First verify the uploaded firmware's `commissioned=1`/register 0x010A=1 and test GPIO behavior with external motor power disconnected. Only after the hardware checks, perform supervised current-limited, one-load-at-a-time motor tests. Enabling firmware is not a certification or permission to skip hardware fixes.
+
+For a USB-only logic test, send `status`, then `trigger Milk1 0.1` from the local USB console, or `d.trigger Milk1 0.1` through the repository's reference Modbus master. This requests LOW rail and a 100 ms D2 enable pulse after relay timing; it does not require a scale. With motor power disconnected, observe D2 with a logic probe/scope rather than expecting motor movement. `abort` / `d.abort` cancels operation and latches the abort fault; use `clear` / `d.clear` afterward only when inputs are healthy. These are operator test instructions, not commands automatically issued during upload.
+
+See [AUDIT.md](AUDIT.md) for original defects, evidence, and scope.
