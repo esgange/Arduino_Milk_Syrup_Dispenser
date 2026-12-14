@@ -35,7 +35,7 @@ stops for 500 ms before the relay selects LOW and remains off for another
 
 Disconnect external motor power before uploading. Select Arduino Mega or Mega
 2560 / ATmega2560, using Arduino AVR Boards 1.8.6. The standalone sketch compiled
-with 26,838 bytes of flash and 4,653 bytes of static RAM. See the
+with 26,800 bytes of flash and 4,653 bytes of static RAM. See the
 [Mega upload records](../motor_board_controller_2/BOARD-REFERENCE-20261214.md)
 for the versions verified on the board.
 
@@ -59,7 +59,8 @@ separate. The Mega stops at cutoff or latches `Timeout` if still short.
 Use `@status` for detailed USB v2 fields. Send `beep` while idle for a
 single short test beep from the active-HIGH driver on A4. See the
 [Mega buzzer codes](../motor_board_controller_2/README.md#mega-buzzer-codes)
-for startup, completion and fault sounds.
+for startup, completion and fault sounds. Each error code sounds once
+until a successful `clear` or reset.
 
 See [USB testing instructions](../motor_board_controller_2/USB_TESTING.md) for
 commands and the separate logic/powered test procedures. The electrical hardware

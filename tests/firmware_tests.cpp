@@ -241,10 +241,17 @@ int main() {
   step(1); assert(!pins[49] && controller.fault() == LeakFault && pins[A4]);
   step(20);
   assert(Serial.output.find("[event] FAULT LeakFault | leak sensor 2 | motor=Rinser") != std::string::npos);
+  step(1200);
+  const auto logged = Serial.output.size();
+  for (int i = 0; i < 21000; ++i) { step(1); assert(!pins[A4]); }
+  assert(controller.fault() == LeakFault && Serial.output.size() == logged);
   wet2 = false; step(501); clear();
   motorFaultInput = true; step(1000);
   assert(controller.fault() == None);
   step(1); assert(controller.fault() == MotorFault);
+  step(850);
+  for (int i = 0; i < 21000; ++i) { step(1); assert(!pins[A4]); }
+  assert(controller.fault() == MotorFault);
   motorFaultInput = false; step(501); clear();
   // A stale Nano session outlives the Mega reset. Status polling must let it expire.
   b[6] = scale_v2::crc(b, 6);

@@ -94,17 +94,17 @@ The Mega drives an active-HIGH buzzer module on A4. Each short beep lasts
 50 ms, matching the scale. A long beep lasts 300 ms. Beeps in a pattern
 are 150 ms apart from the end of one beep to the start of the next.
 
-| Event | Sound | Repeat |
-| --- | --- | --- |
-| Startup selects manual HIGH | 2 short | Once |
-| Manual HIGH expires at 20 s | 1 long | Once |
-| Dispense, trigger or rinse finishes successfully | 1 short | Once |
-| `clear` successfully releases a fault | 2 short | Once |
-| Abort | 2 long | Once |
-| Scale fault or `OverLoad` | 3 short | Once |
-| Timeout | 4 short | Once |
-| Motor fault | 5 short | Every 10 s |
-| Leak fault | 3 long | Every 10 s |
+| Event | Sound |
+| --- | --- |
+| Startup selects manual HIGH | 2 short |
+| Manual HIGH expires at 20 s | 1 long |
+| Dispense, trigger or rinse finishes successfully | 1 short |
+| `clear` successfully releases a fault | 2 short |
+| Abort | 2 long |
+| Scale fault or `OverLoad` | 3 short |
+| Timeout | 4 short |
+| Motor fault | 5 short |
+| Leak fault | 3 long |
 
 The two startup sounds follow actual speed selection. A command taking
 over speed ends the startup timer silently. An accepted run stops earlier
@@ -113,11 +113,13 @@ The separate scale can still beep when it finishes tare. The completion
 beep confirms the controller finished its sequence. Check the delivered
 amount separately.
 
-Motor and leak patterns repeat from the start of each sequence until a
-successful `clear` or reset. A leak has audible priority over a motor fault.
-Either can replace an earlier sound, while `status` keeps the first latched
-fault. The alarm starts when the input passes debounce. Repeated polls, failed
-clear attempts and a second abort cannot mute or restart an alarm.
+Each error code sounds **once** until a successful `clear` or reset.
+A steady or returning input, status polls, failed clear attempts and repeated
+aborts do not restart the pattern. The two leak sensors share one sound.
+A new leak can still sound after a motor fault. When both inputs are
+confirmed together, the leak takes priority. The Mega keeps the first fault
+latched and [logs input changes](USB_TESTING.md#live-events) even after
+the buzzer falls silent.
 
 Send `beep` over USB for one short test beep while idle. It leaves the
 speed timer, motor outputs, scales and transaction ID alone. A run or

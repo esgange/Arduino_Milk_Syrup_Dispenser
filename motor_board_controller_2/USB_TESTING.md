@@ -195,8 +195,10 @@ trips, and both inputs subsequently recover, the monitor shows
 [event] Alarm inputs inactive | latched=MotorFault
 ```
 
-Repeated alarm beeps, unchanged weight samples and routine Modbus status polls
-produce no extra lines. An inactive input does not clear the fault. Type
+Each error code sounds once until a successful `clear` or reset. Both leak
+sensors share the same beep pattern. Each sensor still appears separately
+in the log. Steady readings and routine Modbus polls produce no extra
+lines. An inactive input does not clear the fault. Type
 `status` if you connected after an alarm. The scale also has its own short
 tare beep. The Mega reports tare readiness from the scale measurements.
 
@@ -370,11 +372,11 @@ make stress
 make compile
 ```
 
-The C++ suite runs 32 test groups against Controller, Protocol and UsbConsole
+The C++ suite runs 37 test groups against Controller, Protocol and UsbConsole
 under ASan/UBSan. These cover 60,000 malformed/random Modbus frames, USB reply
 preservation, scale status, tare completion and zero retries, the slowdown rest,
-immediate abort, Busy rejection, beep timing, alarm priority, independent input
-debounce, timer wrap and fault cases.
+immediate abort, Busy rejection, beep timing, one-shot alarms, alarm priority,
+independent input debounce, timer wrap and fault cases.
 The integrated simulation runs the Mega and Nano sketches together with simulated
 GPIO, I²C, EEPROM and HX711 readings. The optional `make stress` target runs
 a million dispensing cycles with simulated feedback. The Python suite uses simulated serial/time to check startup, parsing, acceptance

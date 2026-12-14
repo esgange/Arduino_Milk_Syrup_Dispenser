@@ -764,7 +764,7 @@ static void testBuzzerRunsAndStops() {
     assert(r.c.execute(cmd(Clear)) == None && !r.hw.sounding);
   }
 }
-static void testBuzzerRepeatingAlarms() {
+static void testBuzzerOneShotAlarms() {
   Fake wet; wet.input.leak1 = true;
   Controller bootFault(wet); bootFault.begin();
   wet.now = 2999; bootFault.tick();
@@ -795,16 +795,19 @@ static void testBuzzerRepeatingAlarms() {
     const Error error = leak ? LeakFault : MotorFault;
     assert(!r.hw.active && r.c.fault() == error);
     const unsigned count = leak ? 3 : 5, width = leak ? 300 : 50;
+    expectBeeps(r, count, width);
+    const unsigned announced = r.hw.pulses;
     for (int i = 0; i < 3; ++i) {
-      const uint32_t at = r.hw.now;
-      expectBeeps(r, count, width);
       assert(r.c.execute(cmd(Clear)) == error && r.c.testBeep() == error);
-      if (i == 2) break;
-      const unsigned pulses = r.hw.pulses;
-      r.advance(9999 - (r.hw.now - at));
-      assert(!r.hw.sounding && r.hw.pulses == pulses);
-      r.advance(1, false); assert(r.hw.sounding);
+      assert(r.c.execute(cmd(Status)) == error && r.c.execute(cmd(Abort)) == error);
+      r.advance(10000, i != 1);
+      assert(!r.hw.sounding && r.hw.pulses == announced && !r.hw.active);
     }
+    // A confirmed input can drop and return before clear. Both leak probes
+    // use one code. Their individual changes are still logged.
+    r.hw.input = {}; r.advance(600);
+    r.hw.input = {!leak, false, leak}; r.advance(3500);
+    assert(r.c.fault() == error && !r.hw.sounding && r.hw.pulses == announced);
     r.hw.input = {}; r.c.tick();
     assert(r.c.execute(cmd(Clear)) == NotReady);
     r.advance(500);
@@ -812,6 +815,12 @@ static void testBuzzerRepeatingAlarms() {
     expectBeeps(r, 2, 50);
     const unsigned pulses = r.hw.pulses;
     r.advance(21000); assert(!r.hw.sounding && r.hw.pulses == pulses);
+    // A new incident after a successful clear must sound again.
+    r.hw.input = {!leak, leak, false}; r.c.tick();
+    r.advance(leak ? 3000 : 1000);
+    assert(r.c.fault() == error);
+    expectBeeps(r, count, width);
+    assert(r.hw.pulses == pulses + count);
   }
   // Confirm a leak during a test beep. The alarm follows a quiet gap.
   Rig r; r.hw.input.leak1 = true; r.c.tick();
@@ -826,6 +835,9 @@ static void testBuzzerRepeatingAlarms() {
   expectBeeps(stopped, 5, 50);
   stopped.hw.input.leak1 = true; stopped.c.tick(); stopped.advance(3000);
   expectBeeps(stopped, 3, 300);
+  const unsigned announced = stopped.hw.pulses;
+  stopped.hw.input.leak1 = false; stopped.advance(20000);
+  assert(!stopped.hw.sounding && stopped.hw.pulses == announced);
   assert(stopped.c.fault() == Aborted);
 }
 static void testManualStartupWindow() {
@@ -1618,7 +1630,7 @@ int main(int argc, char** argv) {
   testSlowdownStops(); testDispenseTimeoutLow(); testDispenseTimeoutStops();
   testStarvationAndWrap(); testModbus(); testReceiveAndCli(); testFuzz();
   testManualStartupWindow(); testManualCommandHandoff(); testManualLowAfterRun();
-  testBuzzerStartupAndUsb(); testBuzzerRunsAndStops(); testBuzzerRepeatingAlarms();
+  testBuzzerStartupAndUsb(); testBuzzerRunsAndStops(); testBuzzerOneShotAlarms();
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbDispenseEvents(); testUsbFaultEvents(); testUsbEventTraffic();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();

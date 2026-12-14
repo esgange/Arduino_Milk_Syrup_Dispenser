@@ -2,7 +2,6 @@
 
 namespace mbc2 {
 constexpr uint16_t kBeepGapMs = 150;
-constexpr uint16_t kAlarmRepeatMs = 10000;
 
 void Buzzer::drive(bool high) {
   if (high_ == high) return;
@@ -13,16 +12,14 @@ void Buzzer::drive(bool high) {
 void Buzzer::stop() {
   drive(false);
   count_ = 0;
-  repeat_ = None;
   waitGap_ = false;
 }
 
-void Buzzer::play(uint8_t count, Pulse pulse, Error repeat) {
+void Buzzer::play(uint8_t count, Pulse pulse) {
   // Separate a replacement pattern from a pulse already sounding.
   waitGap_ = high_;
   count_ = count;
   pulse_ = pulse;
-  repeat_ = repeat;
   startedAt_ = hw_.nowMs();
   drive(!waitGap_);
 }
@@ -37,26 +34,18 @@ void Buzzer::service() {
     startedAt_ = now;
     elapsed = 0;
   }
-  if (repeat_ != None && elapsed >= kAlarmRepeatMs) {
-    startedAt_ = now;  // No catch-up bursts after a delayed loop.
-    elapsed = 0;
-  }
   const uint16_t period = pulse_ + kBeepGapMs;
   if (elapsed >= uint32_t(count_) * period - kBeepGapMs) {
-    if (repeat_ == None) stop();
-    else drive(false);
+    stop();
     return;
   }
   drive(uint16_t(elapsed) % period < pulse_);
 }
 
 void Buzzer::alarm(Error error) {
-  // A live leak takes audible priority over a motor fault. Neither is
-  // silenced or restarted by polling, another abort or a failed clear.
-  if (repeat_ == LeakFault || (repeat_ == MotorFault && error != LeakFault)) return;
   switch (error) {
-    case LeakFault:  play(3, Long, LeakFault); break;
-    case MotorFault: play(5, Short, MotorFault); break;
+    case LeakFault:  play(3, Long); break;
+    case MotorFault: play(5, Short); break;
     case Aborted:    play(2, Long); break;
     case ScaleFault:
     case OverLoad:   play(3, Short); break;
@@ -119,6 +108,7 @@ void Controller::begin() {
   buzzer_.stop();
   phase_ = Phase::Idle;
   fault_ = None;
+  motorAnnounced_ = leakAnnounced_ = false;
   healthy_ = qualified_ = false;
   started_ = runStarted_ = haveSample_ = scaleArmed_ = extraLow_ = false;
   tareAcknowledged_ = false;
@@ -159,13 +149,19 @@ void Controller::latch(Error error) {
     phaseAt_ = hw_.nowMs();
     elapsedMs_ = phaseAt_ - startedAt_;
   }
+  // A held input calls latch on every check. Remember each physical code
+  // through recovery and chatter until clear succeeds or the Mega resets.
+  if (error == MotorFault || error == LeakFault) {
+    bool& announced = error == MotorFault ? motorAnnounced_ : leakAnnounced_;
+    if (!announced) buzzer_.alarm(error);
+    announced = true;
+  } else if (fault_ == None) {
+    buzzer_.alarm(error);
+  }
   if (fault_ == None) {
     fault_ = error;  // Preserve the first fault for status and clear.
-    buzzer_.alarm(error);
     // Abort already has an immediate USB reply or a Modbus command event.
     if (error != Aborted) report(manual ? EventKind::StartupFault : EventKind::Fault, error);
-  } else if (error == MotorFault || error == LeakFault) {
-    buzzer_.alarm(error);
   }
   phase_ = Phase::Fault;
 }
@@ -188,7 +184,7 @@ bool Controller::checkInputs() {
   if (confirmed != confirmedInputs_) {
     confirmedInputs_ = confirmed;
     // A subsequent leak can change the alarm while the first fault stays
-    // latched. Report each change, not each sample or repeated buzzer cycle.
+    // latched. Report each change only once.
     if (fault_ != None) report(EventKind::Inputs, fault_);
   }
   if (input.motorFault || input.leak1 || input.leak2) {
@@ -294,6 +290,7 @@ Error Controller::executeCommand(const Command& c, bool modbus) {
     lastModbusId_ = 0;
     if (fault_ != None) buzzer_.play(2, Buzzer::Short);
     fault_ = None;
+    motorAnnounced_ = leakAnnounced_ = false;
     scaleIssue_ = ScaleIssue::None;
     phase_ = Phase::Idle;
     channel_ = scale_ = 0;

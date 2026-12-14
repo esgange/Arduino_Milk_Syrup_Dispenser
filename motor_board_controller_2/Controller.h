@@ -78,7 +78,7 @@ class Buzzer {
  public:
   explicit Buzzer(Hardware& hw) : hw_(hw) {}
   enum Pulse : uint16_t { Short = 50, Long = 300 };
-  void play(uint8_t count, Pulse pulse, Error repeat = None);
+  void play(uint8_t count, Pulse pulse);
   void stop();
   void service();
   void alarm(Error error);
@@ -88,7 +88,6 @@ class Buzzer {
   uint32_t startedAt_ = 0;
   uint8_t count_ = 0;
   Pulse pulse_ = Short;
-  Error repeat_ = None;
   bool high_ = false, waitGap_ = false;
   void drive(bool high);
 };
@@ -125,6 +124,7 @@ class Controller {
   const bool commissioned_;
   Phase phase_ = Phase::Idle;
   Error fault_ = None;
+  bool motorAnnounced_ = false, leakAnnounced_ = false;
   uint16_t operation_ = 0;
   uint8_t channel_ = 0, scale_ = 0, zeros_ = 0;
   uint16_t weight_ = 0, slowAt_ = 0, stopAt_ = 0;
