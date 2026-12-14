@@ -141,6 +141,13 @@ Another start while that fault is latched reports `(latched)`. A later
 `status` can show the earlier fault and a scale that has since come online.
 Reconnection alone cannot resume the dose.
 
+If the selected scale reports more than 999.0 g after tare, the Mega stops
+and reports, for example, `FAULT OverLoad | motor=Sauce4 | weight>999.0 g`.
+The reading can return to zero and the scale can show `online` while the
+fault remains latched. Inspect the dose before using `clear`. Structured
+replies use error 14 and status 10. The numeric weight field retains the last
+valid reading. Update clients that limit error or status codes to the previous range.
+
 The Mega reports weight only when a dose has produced a valid sample. It
 keeps the last recorded value and elapsed time after stopping. Check
 `status` for an idle result with the expected last motor or a named fault.
@@ -314,7 +321,7 @@ make stress
 make compile
 ```
 
-The C++ suite runs 31 test groups against Controller, Protocol and UsbConsole
+The C++ suite runs 32 test groups against Controller, Protocol and UsbConsole
 under ASan/UBSan. These cover 60,000 malformed/random Modbus frames, USB reply
 preservation, scale status, tare completion and zero retries, the slowdown rest,
 immediate abort, Busy rejection, beep timing, alarm priority, independent input

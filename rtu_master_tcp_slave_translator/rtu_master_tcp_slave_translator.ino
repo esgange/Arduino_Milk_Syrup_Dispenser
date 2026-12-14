@@ -214,6 +214,7 @@ const char* errStr(uint16_t e) {
     case 11: return "SEQUENCE";
     case 12: return "LINK_FAULT";
     case 13: return "INTERRUPTED";
+    case 14: return "OVERLOAD";
     default:             return "?";
   }
 }
@@ -228,6 +229,7 @@ const char* sysStr(uint16_t s) {
     case SYS_ABORTED_FAULT:  return "ABORTED_FAULT";
     case 8: return "LINK_FAULT";
     case 9: return "INTERRUPTED";
+    case 10: return "OVERLOAD";
     case SYS_OFF:            return "OFF";
     default:                 return "?";
   }

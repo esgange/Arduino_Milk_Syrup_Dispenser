@@ -58,7 +58,8 @@ void Buzzer::alarm(Error error) {
     case LeakFault:  play(3, Long, LeakFault); break;
     case MotorFault: play(5, Short, MotorFault); break;
     case Aborted:    play(2, Long); break;
-    case ScaleFault: play(3, Short); break;
+    case ScaleFault:
+    case OverLoad:   play(3, Short); break;
     case Timeout:    play(4, Short); break;
     default:         stop(); break;
   }
@@ -358,7 +359,7 @@ bool Controller::pollScale(bool& fresh) {
   if (sample.flags == 0 && phase_ == Phase::Taring && !haveSample_) return true;
   // Older v2 Nanos already clamp negative weights to zero, but keep Under
   // set for the entire dose. Later positive weights and Hit are still valid.
-  if ((sample.flags & ~(scale_v2::Hit | scale_v2::Under)) != scale_v2::Valid)
+  if ((sample.flags & ~(scale_v2::Hit | scale_v2::Under | scale_v2::Over)) != scale_v2::Valid)
     return failScale(ScaleIssue::Measurement);
   const uint16_t delta = sample.number - sampleNo_;
   if (haveSample_ && delta == 0) {
@@ -367,6 +368,12 @@ bool Controller::pollScale(bool& fresh) {
     return true;
   }
   if (haveSample_ && delta >= 0x8000) return failScale(ScaleIssue::Stale);
+  // The Nano caps the number at 999.0 g and retains Over for the dose.
+  // Check it before Hit so a clipped reading cannot complete a dispense.
+  if (sample.flags & scale_v2::Over) {
+    latch(OverLoad);
+    return false;
+  }
   haveSample_ = fresh = true;
   sampleNo_ = sample.number;
   sampleFlags_ = sample.flags;
@@ -469,6 +476,7 @@ void Controller::result(Error commandError, uint16_t seq, uint16_t regs[11]) con
     case Aborted: regs[2] = 6; break;
     case LinkFault: regs[2] = 8; break;
     case Interrupted: regs[2] = 9; break;
+    case OverLoad: regs[2] = 10; break;
     default: regs[2] = busy() ? 1 : 0; break;
   }
   regs[3] = seq;

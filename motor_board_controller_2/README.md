@@ -100,7 +100,7 @@ are 150 ms apart from the end of one beep to the start of the next.
 | Dispense, trigger or rinse finishes successfully | 1 short | Once |
 | `clear` successfully releases a fault | 2 short | Once |
 | Abort | 2 long | Once |
-| Scale fault | 3 short | Once |
+| Scale fault or `OverLoad` | 3 short | Once |
 | Timeout | 4 short | Once |
 | Motor fault | 5 short | Every 10 s |
 | Leak fault | 3 long | Every 10 s |
@@ -228,7 +228,7 @@ Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 | --- | --- |
 | 0x0100 | Result: 0=OK, 1=FAIL |
 | 0x0101 | Command error. STATUS and ABORT report the latched fault |
-| 0x0102 | System: 0=idle, 1=active, 2=motor fault, 3=leak fault, 4=scale fault, 5=timeout, 6=aborted, 8=serial fault, 9=interrupted |
+| 0x0102 | System: 0=idle, 1=active, 2=motor fault, 3=leak fault, 4=scale fault, 5=timeout, 6=aborted, 8=serial fault, 9=interrupted, 10=overload |
 | 0x0103 | Sequence echo |
 | 0x0104 | Last weight, g ×10 |
 | 0x0105 | Elapsed time from operation acceptance, seconds ×10; frozen on stop |
@@ -240,7 +240,7 @@ Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 | 0x010B | Next valid start ID (1–65535) |
 | 0x010C | Latest Modbus start ID, zero after boot, clear or a USB start |
 
-Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, 9=HardwareLocked, 10=NotReady, 11=SequenceError, 12=LinkFault, 13=Interrupted.
+Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, 9=HardwareLocked, 10=NotReady, 11=SequenceError, 12=LinkFault, 13=Interrupted, 14=OverLoad.
 
 Starting with `0x0202`, ABORT immediately returns the resulting fault on both USB and Modbus. Normally the result is 1, error 8, system status 6 and phase 6. Structured USB replies use `ack=state` to confirm the stop. A previously latched fault retains its own error and status. Firmware `0x0201` returned result 0 and error 0 for the stop itself.
 
@@ -255,8 +255,15 @@ on completion polls. Never resend an uncertain start with a new ID. The
 
 Use the [current scale sketch and message format](../dispenser_slave_scale_feedback/README.md).
 The Mega refuses the legacy three-byte protocol, a mismatched request,
-invalid CRC, sensor failure or weight over 999 g. A responding scale must
+invalid CRC or sensor failure. A responding scale must
 continue to produce distinct measurements. Repeated weights are allowed.
+
+During a dispense, exactly 999.0 g after tare is valid. Above 999.0 g the
+Nano sends its over-range flag along with the clipped value. The Mega
+stops the motor and latches `OverLoad` even if the same reply indicates
+the target was reached. The fault persists until `clear` succeeds or the
+Mega resets. Register 0x0104 retains the last valid reading, or zero if
+there was none. Use status 10 and error 14 to identify the overload.
 
 Sauce and Milk report negative averages as 0.0 g, matching the display.
 The Mega ignores the retained negative-weight flag from earlier v2 scales

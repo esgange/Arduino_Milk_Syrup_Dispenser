@@ -6,7 +6,8 @@ namespace mbc2 {
 enum Error : uint16_t {
   None = 0, Busy = 1, MotorFault = 2, LeakFault = 3, ScaleFault = 4,
   Timeout = 5, BadArgs = 6, InvalidCommand = 7, Aborted = 8,
-  HardwareLocked = 9, NotReady = 10, SequenceError = 11, LinkFault = 12, Interrupted = 13
+  HardwareLocked = 9, NotReady = 10, SequenceError = 11, LinkFault = 12, Interrupted = 13,
+  OverLoad = 14
 };
 enum Opcode : uint16_t { Status = 1, Clear = 2, Abort = 3,
                          Dispense = 10, Rinse = 11, Trigger = 12 };

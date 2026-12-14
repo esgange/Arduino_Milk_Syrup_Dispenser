@@ -18,9 +18,9 @@ import time
 
 ERRORS = ("None", "Busy", "MotorFault", "LeakFault", "ScaleFault", "Timeout",
           "BadArgs", "InvalidCommand", "Aborted", "HardwareLocked", "NotReady",
-          "SequenceError", "LinkFault", "Interrupted")
+          "SequenceError", "LinkFault", "Interrupted", "OverLoad")
 STATES = ("idle", "active", "motor fault", "leak fault", "scale fault", "timeout", "aborted",
-          "reserved", "serial link fault", "interrupted operation")
+          "reserved", "serial link fault", "interrupted operation", "overload")
 PHASES = ("idle", "taring", "motor off delay", "relay settling", "running", "finishing", "fault")
 PINS = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45)
 SAUCE_COUNT = 15
@@ -141,7 +141,7 @@ def parse_response(line):
         if not re.fullmatch(r"[0-9]{1,5}", fields[key]):
             raise SessionError(f"Invalid {key} in board reply.")
         fields[key] = int(fields[key])
-    limits = {"rc": 1, "error": 13, "status": 9, "phase": 6, "channel": 23,
+    limits = {"rc": 1, "error": len(ERRORS) - 1, "status": len(STATES) - 1, "phase": 6, "channel": 23,
               "scale": 2, "weight_x10": 9990, "elapsed_x10": 65535, "commissioned": 1}
     if fields["usb"] != 2 or any(fields[k] > limit for k, limit in limits.items()):
         raise SessionError("Unsupported USB version or out-of-range board reply.")
@@ -161,7 +161,9 @@ def describe(response):
     fields = [PHASES[r["phase"]] if r["status"] == 1 else STATES[r["status"]]]
     if r["channel"]:
         fields.append(motor_name(r["channel"]))
-    if r["weight_x10"]:
+    if r["status"] == 10:
+        fields.append("weight >999.0 g")
+    elif r["weight_x10"]:
         fields.append(f"last weight {r['weight_x10'] / 10:.1f} g")
     if r["channel"] or r["elapsed_x10"]:
         fields.append(f"elapsed {r['elapsed_x10'] / 10:.1f} s")
@@ -238,7 +240,7 @@ class Client:
                 if expected == "abort":
                     # 0x0202 reports the resulting fault. Older builds acknowledged
                     # the stop with error=0 and only identified the fault in status.
-                    fault = {2: 2, 3: 3, 4: 4, 5: 5, 6: 8, 8: 12, 9: 13}.get(response["status"])
+                    fault = {2: 2, 3: 3, 4: 4, 5: 5, 6: 8, 8: 12, 9: 13, 10: 14}.get(response["status"])
                     if fault is None or response["error"] not in (0, fault):
                         raise SessionError("Abort reply does not confirm a latched fault.")
                     ack = "state" if response["rc"] else "ok"

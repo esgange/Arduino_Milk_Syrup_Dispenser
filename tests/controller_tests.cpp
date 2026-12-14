@@ -1175,8 +1175,7 @@ static void testFreshSamples() {
   legacy.hw.sample.flags |= scale_v2::Hit; legacy.advance(50);
   assert(!legacy.hw.active && legacy.c.phase() == Phase::Finishing);
   legacy.advance(500); assert(!legacy.c.busy() && legacy.c.fault() == None);
-  for (uint8_t bad : {scale_v2::Over, scale_v2::Failure,
-                      uint8_t(scale_v2::Under | scale_v2::Over),
+  for (uint8_t bad : {scale_v2::Failure, uint8_t(scale_v2::Over | scale_v2::Failure),
                       uint8_t(scale_v2::Under | scale_v2::Failure), uint8_t(0x80)}) {
     Rig r; startDispense(r); r.hw.sample.flags |= bad; r.advance(50);
     assert(!r.hw.active && r.c.fault() == ScaleFault);
@@ -1185,6 +1184,48 @@ static void testFreshSamples() {
   unhealthy.hw.sample.flags = scale_v2::Ready | scale_v2::Under;
   unhealthy.advance(50);
   assert(!unhealthy.hw.active && unhealthy.c.fault() == ScaleFault);
+}
+static void testOverLoad() {
+  Rig r; startDispense(r);
+  r.hw.sample.weightX10 = 123; r.advance(50);
+  r.hw.sample.weightX10 = 9990;
+  r.hw.sample.flags |= scale_v2::Over | scale_v2::Hit | scale_v2::Under;
+  r.advance(50);
+  assert(!r.hw.active && r.c.phase() == Phase::Fault && r.c.fault() == OverLoad);
+  assert(r.c.weight() == 123);  // The clipped value cannot replace the last valid reading.
+  expectBeeps(r, 3, 50);
+  r.hw.sample.flags = scale_v2::Valid; r.hw.sample.weightX10 = 0;
+  r.advance(1000); assert(!r.hw.active && r.hw.starts == 1 && r.hw.cancels == 1);
+  UsbConsole usb(r.c);
+  feedUsb(usb, "status\n");
+  assert(drainUsb(usb).find("FAULT OverLoad | motor=Milk1 | weight>999.0 g") == 0);
+  feedUsb(usb, "dispense sauce4 100 90 98 20\n");
+  assert(drainUsb(usb) == "dispense rejected | OverLoad | Milk scale >999.0 g (latched)\r\n");
+  feedUsb(usb, "@status\n");
+  assert(drainUsb(usb).find("error=14 error_name=OverLoad status=10 phase=6") != std::string::npos);
+  uint8_t out[27];
+  for (auto op : {Status, Abort}) {
+    assert(transact(r, frame({op, 0}), out) == 27);
+    assert(out[4] == 1 && out[6] == 14 && out[8] == 10 && out[18] == 6);
+  }
+  assert(r.c.execute(rinse()) == OverLoad && r.hw.saves == 1);
+  assert(r.c.execute(cmd(Clear)) == None && r.c.phase() == Phase::Idle && !r.hw.active);
+  // The flag persists if the weight has already fallen between two polls.
+  for (int stage = 0; stage < 3; ++stage) {
+    Rig x;
+    if (stage == 0) {
+      assert(x.c.execute(dispense(24)) == None); x.advance(2999);
+    } else if (stage == 1) {
+      beginSlowdown(x);
+    } else {
+      startDispense(x); x.hw.sample.weightX10 = 1000; x.advance(50);
+      assert(x.c.phase() == Phase::Finishing);
+    }
+    x.hw.sample.flags |= scale_v2::Over | scale_v2::Hit;
+    const unsigned starts = x.hw.starts;
+    x.advance(1000);
+    assert(x.c.fault() == OverLoad && !x.hw.active && x.hw.starts == starts);
+  }
 }
 static void testTransactions() {
   Rig r; uint8_t out[31];
@@ -1338,6 +1379,7 @@ int main(int argc, char** argv) {
   testBuzzerStartupAndUsb(); testBuzzerRunsAndStops(); testBuzzerRepeatingAlarms();
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
-  testResetAndOperatorConsole(); testZeroRetry(); testFreshSamples(); testTransactions(); testLongUptimeAndFragments(); testJournal();
-  puts("PASS: 31 test groups, including zero retries, scale status, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
+  testResetAndOperatorConsole(); testZeroRetry(); testFreshSamples(); testOverLoad();
+  testTransactions(); testLongUptimeAndFragments(); testJournal();
+  puts("PASS: 32 test groups, including overload, zero retries, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
 }

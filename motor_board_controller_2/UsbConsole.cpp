@@ -43,6 +43,7 @@ static const char* errorName(uint16_t error) {
     case SequenceError: return "SequenceError";
     case LinkFault: return "LinkFault";
     case Interrupted: return "Interrupted";
+    case OverLoad: return "OverLoad";
     case NotReady: return "NotReady";
     default: return "Unknown";
   }
@@ -167,6 +168,8 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
     if (error == ScaleFault)
       append(" | %s scale %s%s", r[6] == 2 ? "Sauce" : "Milk",
              scaleIssueName(pendingIssue_), priorScaleFault_ ? " (latched)" : "");
+    else if (error == OverLoad)
+      append(" | %s scale >999.0 g (latched)", r[6] == 2 ? "Sauce" : "Milk");
     append("\r\n");
     return;
   }
@@ -208,7 +211,8 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
     append(" | duration=%u.%u s", c.durationX10 / 10U, c.durationX10 % 10U);
     if (c.opcode == Trigger) append(" | speed=%s", c.flags ? "HIGH" : "LOW");
   } else if (r[8]) {
-    if (pendingWeight_) append(" | weight=%u.%u g", r[4] / 10U, r[4] % 10U);
+    if (error == OverLoad) append(" | weight>999.0 g");
+    else if (pendingWeight_) append(" | weight=%u.%u g", r[4] / 10U, r[4] % 10U);
     append(" | elapsed=%u.%u s", r[5] / 10U, r[5] % 10U);
   }
   if (c.opcode == Status)

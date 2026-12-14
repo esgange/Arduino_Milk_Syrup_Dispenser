@@ -50,7 +50,9 @@ Flags are 1 ready, 2 healthy, 4 target hit, 8 over 999 g and 32 sensor
 failure. Zero flags indicate no valid measurement. A normal reply needs
 both ready and healthy. The sample counter advances on every new
 six-conversion average. The hit and overload flags persist for the dose.
-The red LED stays on after a hit until the next tare.
+The red LED stays on after a hit until the next tare. During a dispense,
+the Mega checks the over-range flag before the target hit. A valid
+over-range report latches `OverLoad`. Exactly 999.0 g remains in range.
 
 The display, target check and I²C reply use the same filtered weight.
 Each finite negative average becomes a fresh 0.0 g reading, including

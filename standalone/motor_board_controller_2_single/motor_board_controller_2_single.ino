@@ -119,7 +119,8 @@ namespace mbc2 {
 enum Error : uint16_t {
   None = 0, Busy = 1, MotorFault = 2, LeakFault = 3, ScaleFault = 4,
   Timeout = 5, BadArgs = 6, InvalidCommand = 7, Aborted = 8,
-  HardwareLocked = 9, NotReady = 10, SequenceError = 11, LinkFault = 12, Interrupted = 13
+  HardwareLocked = 9, NotReady = 10, SequenceError = 11, LinkFault = 12, Interrupted = 13,
+  OverLoad = 14
 };
 enum Opcode : uint16_t { Status = 1, Clear = 2, Abort = 3,
                          Dispense = 10, Rinse = 11, Trigger = 12 };
@@ -448,7 +449,8 @@ void Buzzer::alarm(Error error) {
     case LeakFault:  play(3, Long, LeakFault); break;
     case MotorFault: play(5, Short, MotorFault); break;
     case Aborted:    play(2, Long); break;
-    case ScaleFault: play(3, Short); break;
+    case ScaleFault:
+    case OverLoad:   play(3, Short); break;
     case Timeout:    play(4, Short); break;
     default:         stop(); break;
   }
@@ -748,7 +750,7 @@ bool Controller::pollScale(bool& fresh) {
   if (sample.flags == 0 && phase_ == Phase::Taring && !haveSample_) return true;
   // Older v2 Nanos already clamp negative weights to zero, but keep Under
   // set for the entire dose. Later positive weights and Hit are still valid.
-  if ((sample.flags & ~(scale_v2::Hit | scale_v2::Under)) != scale_v2::Valid)
+  if ((sample.flags & ~(scale_v2::Hit | scale_v2::Under | scale_v2::Over)) != scale_v2::Valid)
     return failScale(ScaleIssue::Measurement);
   const uint16_t delta = sample.number - sampleNo_;
   if (haveSample_ && delta == 0) {
@@ -757,6 +759,12 @@ bool Controller::pollScale(bool& fresh) {
     return true;
   }
   if (haveSample_ && delta >= 0x8000) return failScale(ScaleIssue::Stale);
+  // The Nano caps the number at 999.0 g and retains Over for the dose.
+  // Check it before Hit so a clipped reading cannot complete a dispense.
+  if (sample.flags & scale_v2::Over) {
+    latch(OverLoad);
+    return false;
+  }
   haveSample_ = fresh = true;
   sampleNo_ = sample.number;
   sampleFlags_ = sample.flags;
@@ -859,6 +867,7 @@ void Controller::result(Error commandError, uint16_t seq, uint16_t regs[11]) con
     case Aborted: regs[2] = 6; break;
     case LinkFault: regs[2] = 8; break;
     case Interrupted: regs[2] = 9; break;
+    case OverLoad: regs[2] = 10; break;
     default: regs[2] = busy() ? 1 : 0; break;
   }
   regs[3] = seq;
@@ -1112,6 +1121,7 @@ static const char* errorName(uint16_t error) {
     case SequenceError: return "SequenceError";
     case LinkFault: return "LinkFault";
     case Interrupted: return "Interrupted";
+    case OverLoad: return "OverLoad";
     case NotReady: return "NotReady";
     default: return "Unknown";
   }
@@ -1236,6 +1246,8 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
     if (error == ScaleFault)
       append(" | %s scale %s%s", r[6] == 2 ? "Sauce" : "Milk",
              scaleIssueName(pendingIssue_), priorScaleFault_ ? " (latched)" : "");
+    else if (error == OverLoad)
+      append(" | %s scale >999.0 g (latched)", r[6] == 2 ? "Sauce" : "Milk");
     append("\r\n");
     return;
   }
@@ -1277,7 +1289,8 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
     append(" | duration=%u.%u s", c.durationX10 / 10U, c.durationX10 % 10U);
     if (c.opcode == Trigger) append(" | speed=%s", c.flags ? "HIGH" : "LOW");
   } else if (r[8]) {
-    if (pendingWeight_) append(" | weight=%u.%u g", r[4] / 10U, r[4] % 10U);
+    if (error == OverLoad) append(" | weight>999.0 g");
+    else if (pendingWeight_) append(" | weight=%u.%u g", r[4] / 10U, r[4] % 10U);
     append(" | elapsed=%u.%u s", r[5] / 10U, r[5] % 10U);
   }
   if (c.opcode == Status)

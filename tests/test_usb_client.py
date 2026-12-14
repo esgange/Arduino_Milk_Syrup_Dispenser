@@ -254,6 +254,20 @@ class UsbClientTests(unittest.TestCase):
             self.assertTrue(messages[-1].startswith("STOPPED"))
             self.assertEqual(len(port.writes), 2)
 
+    def test_overload_stops_and_preserves_fault_on_abort(self):
+        fault = dict(error=14, status=10, phase=6, channel=4, scale=2, weight_x10=123)
+        client, port, _, messages = self.rig([
+            (b"dispense Sauce4 999 90 98 20\n", active("dispense", channel=4, scale=2)),
+            (b"status\n", reply(**fault)),
+            (b"abort\n", reply("abort", **fault)),
+        ])
+        self.assertEqual(client.run(parse_request("dispense s4 999 90 98 20"))["error"], 14)
+        self.assertTrue(messages[-1].startswith("STOPPED"))
+        self.assertIn("Sauce4 | weight >999.0 g", messages[-1])
+        self.assertIn("OverLoad (14)", messages[-1])
+        self.assertEqual(client.run(parse_request("abort"))["status"], 10)
+        self.assertFalse(port.script)
+
     def test_busy_rejection_is_not_queued_or_polled(self):
         client, port, _, messages = self.rig([
             (b"rinse 2\n", active("rinse", error=1, ack="rejected"))
@@ -361,6 +375,7 @@ class UsbClientTests(unittest.TestCase):
     def test_bad_reply_formats(self):
         valid = reply().decode().strip()
         for data in ("", "junk", valid + " rc=0", valid.replace("usb=2", "usb=3"),
+                     reply(status=11, phase=6).decode(), reply(error=15).decode(),
                      valid.replace("channel=0", "channel=24"), valid.replace("status=0", "status=7"),
                      valid.replace("phase=0", "phase=4"), valid.replace("rc=0", "rc=1"),
                      valid.replace("elapsed_x10=0", "elapsed_x10=-1")):

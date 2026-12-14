@@ -30,4 +30,5 @@ Nano Every firmware that drives both slaves on one RS-485 bus and provides a USB
 
 ## Notes
 - RESULT block from slaves is printed briefly on replies (`result=..., error=..., status=...`).
+- A dispenser overload prints `OVERLOAD` for error 14 and status 10. The Mega stops the dose when the selected scale reports more than 999.0 g after tare.
 - Pending operations print a single completion line: `[cmd] done.` or `[cmd] ended: <STATUS>`.
