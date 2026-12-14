@@ -116,6 +116,24 @@ class UsbClientTests(unittest.TestCase):
         self.assertFalse(client.ready)
         self.assertEqual(port.script, [])
 
+    def test_beep_uses_one_usb_request_and_no_run_or_status_poll(self):
+        client, port, _, messages = self.rig([
+            (b"\x18\n", reply("invalid", error=6, prefix="@")),
+            (b"@status\n", reply()),
+            (b"@beep\n", reply("beep")),
+            (b"@beep\n", reply("beep", error=1)),
+        ], connected=False)
+        client.connect()
+        request = parse_request("Beep")
+        self.assertFalse(request.starts)
+        self.assertEqual(client.run(request)["rc"], 0)
+        self.assertEqual(messages[-1], "Buzzer test | 1 short beep")
+        self.assertEqual(client.run(request)["error"], 1)
+        self.assertTrue(messages[-1].startswith("REJECTED"))
+        self.assertEqual(port.script, [])
+        with self.assertRaises(ValueError):
+            parse_request("beep 5")
+
     def test_unknown_prefix_refused_before_status(self):
         client, port, _, _ = self.rig([
             (b"\x18\n", reply("invalid", error=6, prefix="unknown"))

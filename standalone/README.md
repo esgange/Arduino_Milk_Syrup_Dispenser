@@ -30,16 +30,19 @@ stops for 500 ms before the relay selects LOW and remains off for another
 
 Disconnect external motor power before uploading. Select Arduino Mega or Mega
 2560 / ATmega2560, using Arduino AVR Boards 1.8.6. The standalone sketch compiled
-with 20,456 bytes of flash and 3,401 bytes of static RAM. The Mega received the
-[modular version](../motor_board_controller_2/BOARD-REFERENCE-20261214.md#reset-and-manual-speed-update)
-from the same source revision. The single-file export was compiled separately.
+with 21,430 bytes of flash and 3,478 bytes of static RAM. The
+[previous upload](../motor_board_controller_2/BOARD-REFERENCE-20261214.md#reset-and-manual-speed-update)
+predates the buzzer update.
 
 After a successful manual upload, open Serial Monitor at 115200 baud / New Line.
 Startup prints the command guide and `Boot | IDLE` or a named fault.
 On a healthy idle board, expect `Manual speed=HIGH` at 0.5 s and
 `Manual speed=LOW` at 20 s. `help` repeats the guide. `status` shows
 the selected speed, with elapsed seconds and measured grams when available.
-Use `@status` for detailed USB v2 fields.
+Use `@status` for detailed USB v2 fields. Send `beep` while idle for a
+single short test beep from the active-HIGH driver on A4. See the
+[Mega buzzer codes](../motor_board_controller_2/README.md#mega-buzzer-codes)
+for startup, completion and fault sounds.
 
 See [USB testing instructions](../motor_board_controller_2/USB_TESTING.md) for
 commands and the separate logic/powered test procedures. The electrical hardware

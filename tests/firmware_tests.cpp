@@ -68,13 +68,20 @@ int main() {
   scale_v2::put16(record + 4, 37);
   scale_v2::put16(record + 6, crc16(record + 1, 5));
   nano::setup(); setup(); step(499);
-  assert(controller.nextId() == 37 && controller.fault() == None && !pins[23]);
-  step(1); assert(pins[23] && !pins[49] && !starts);
-  step(200);
+  assert(controller.nextId() == 37 && controller.fault() == None && !pins[23] && !pins[A4]);
+  step(1); assert(pins[23] && !pins[49] && !starts && pins[A4]);
+  step(49); assert(pins[A4]); step(1); assert(!pins[A4]);
+  step(149); assert(!pins[A4]); step(1); assert(pins[A4]);
+  step(50); assert(!pins[A4]);
   assert(Serial.output.find("Manual speed=HIGH\r\n") != std::string::npos);
   Serial.send("status\n"); step(10);
   assert(Serial.output.find("IDLE | speed=HIGH\r\n") != std::string::npos);
   assert(pins[23] && !starts);
+  Serial.send("beep\n"); step(1);
+  assert(pins[A4] && pins[23] && !starts && !pins[49]);
+  step(50);
+  assert(!pins[A4] && controller.nextId() == 37 && !nano::g_dose);
+  assert(Serial.output.find("Buzzer test | 1 short beep\r\n") != std::string::npos);
   // A malformed write never leaves unread bytes or arms the next dose.
   uint8_t b[8] = {scale_v2::Version, 'A', 1, 0, 1, 0, 0, 0};
   b[6] = scale_v2::crc(b, 6);
@@ -83,7 +90,7 @@ int main() {
   Wire.beginTransmission(0x2B); Wire.write(b, 7); Wire.endTransmission();
   step(10); assert(!nano::g_dose);
   start(); step(3500);
-  assert(pins[31] && pins[23] && starts == 1);
+  assert(pins[31] && pins[23] && starts == 1 && !pins[A4]);
   nano::button = true; step(3200); nano::button = false; step(100);
   assert(nano::g_job == nano::Reading && nano::g_dose && pins[31]);
   nano::grams = 60; step(200);

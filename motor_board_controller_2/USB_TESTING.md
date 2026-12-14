@@ -4,9 +4,8 @@ Run the commands below from the repository root on `main`.
 The source enables motor commands (`kHardwareCommissioned = true`); fault protection
 and the one-actuator restriction remain in force. This does **not** electrically
 qualify the board. The [November upload](UPLOAD-20261105.md) used a motor-disabled
-build. The [December board notes](BOARD-REFERENCE-20261214.md) show a different
-console with a `Mega One-Shot` banner. The instructions below describe Controller 2,
-which was compiled and tested locally.
+build. The [December board notes](BOARD-REFERENCE-20261214.md) record the earlier
+USB reset check. The buzzer feature in this revision has been tested in simulation.
 
 Read the [v3 upgrade checklist](RELIABILITY.md) first. Use the matching Nano
 Every scale firmware on both units and update the reference master if used.
@@ -68,6 +67,20 @@ at startup gives a specific reason such as
 The reset button, a power interruption that restarts the board and a
 watchdog reset all start a fresh session. An old `Aborted` or `Interrupted`
 cannot block HIGH. A stopped or interrupted dose never resumes.
+
+### Buzzer test
+
+With external motor power disconnected and the active-HIGH driver connected,
+listen for two short beeps when the Mega selects manual HIGH. Wait until the
+startup beeps finish. Send `beep` in Serial Monitor or the Python console.
+Expect `Buzzer test | 1 short beep` and one 50 ms beep. Check `status`
+again. The controller should stay idle. At 20 seconds from startup, expect
+one long beep when manual speed returns to LOW.
+
+A busy controller or a sound in progress rejects the test with `Busy`.
+Faults keep their own alarm. The test never starts a motor, changes speed,
+clears a fault or starts a scale reading. `@beep` requests the structured
+USB reply. See [all beep patterns](README.md#mega-buzzer-codes).
 
 ### Reading replies
 
@@ -252,9 +265,10 @@ make stress
 make compile
 ```
 
-The C++ suite runs 23 test groups against Controller, Protocol and UsbConsole
+The C++ suite runs 27 test groups against Controller, Protocol and UsbConsole
 under ASan/UBSan. These cover 60,000 malformed/random Modbus frames, USB reply
-preservation, the slowdown rest, immediate abort, Busy rejection and fault cases.
+preservation, the slowdown rest, immediate abort, Busy rejection, beep timing,
+alarm priority, timer wrap and fault cases.
 The integrated simulation runs the Mega and Nano sketches together with simulated
 GPIO, I²C, EEPROM and HX711 readings. The optional `make stress` target runs
 a million dispensing cycles with simulated feedback. The Python suite uses simulated serial/time to check startup, parsing, acceptance

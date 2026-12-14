@@ -151,6 +151,7 @@ class Hardware {
   // Called only after outputsOff and relay settling; channel is 1..23.
   virtual void outputOn(uint8_t channel) = 0;
   virtual void selectRail(bool high) = 0;
+  virtual void setBuzzer(bool on) = 0;
   virtual bool armScale(uint8_t scale, uint16_t dose, uint16_t targetX10) = 0;
   virtual void cancelScale(uint8_t scale, uint16_t dose) = 0;
   // Persist only the next ID, never a running command or a fault.
@@ -158,12 +159,34 @@ class Hardware {
   virtual bool saveNextId(uint16_t nextId) = 0;
   virtual bool readScale(uint8_t scale, ScaleSample& sample) = 0;
 };
+
+// One pattern at a time. Never queue sounds after the event has passed.
+class Buzzer {
+ public:
+  explicit Buzzer(Hardware& hw) : hw_(hw) {}
+  enum Pulse : uint16_t { Short = 50, Long = 300 };
+  void play(uint8_t count, Pulse pulse, Error repeat = None);
+  void stop();
+  void service();
+  void alarm(Error error);
+  bool active() const { return count_ != 0; }
+ private:
+  Hardware& hw_;
+  uint32_t startedAt_ = 0;
+  uint8_t count_ = 0;
+  Pulse pulse_ = Short;
+  Error repeat_ = None;
+  bool high_ = false, waitGap_ = false;
+  void drive(bool high);
+};
+
 class Controller {
  public:
   explicit Controller(Hardware& hardware, bool commissioned = kHardwareCommissioned)
-      : hw_(hardware), commissioned_(commissioned) {}
+      : hw_(hardware), buzzer_(hardware), commissioned_(commissioned) {}
   void begin();
   void tick(bool allowScaleIo = true);
+  Error testBeep();  // USB only, never a Modbus start.
   Error execute(const Command& command, bool modbus = false);
   uint16_t nextId() const { return nextId_; }
   uint16_t lastModbusId() const { return lastModbusId_; }
@@ -180,6 +203,7 @@ class Controller {
   bool hasWeight() const { return started_ && operation_ == Dispense && haveSample_; }
  private:
   Hardware& hw_;
+  Buzzer buzzer_;
   const bool commissioned_;
   Phase phase_ = Phase::Idle;
   Error fault_ = None;
@@ -343,8 +367,72 @@ class UsbConsole {
 // ===== Controller.cpp =====
 
 namespace mbc2 {
+constexpr uint16_t kBeepGapMs = 150;
+constexpr uint16_t kAlarmRepeatMs = 10000;
+
+void Buzzer::drive(bool high) {
+  if (high_ == high) return;
+  hw_.setBuzzer(high);
+  high_ = high;
+}
+
+void Buzzer::stop() {
+  drive(false);
+  count_ = 0;
+  repeat_ = None;
+  waitGap_ = false;
+}
+
+void Buzzer::play(uint8_t count, Pulse pulse, Error repeat) {
+  // Separate a replacement pattern from a pulse already sounding.
+  waitGap_ = high_;
+  count_ = count;
+  pulse_ = pulse;
+  repeat_ = repeat;
+  startedAt_ = hw_.nowMs();
+  drive(!waitGap_);
+}
+
+void Buzzer::service() {
+  if (!active()) return;
+  const uint32_t now = hw_.nowMs();
+  uint32_t elapsed = now - startedAt_;
+  if (waitGap_) {
+    if (elapsed < kBeepGapMs) return;
+    waitGap_ = false;
+    startedAt_ = now;
+    elapsed = 0;
+  }
+  if (repeat_ != None && elapsed >= kAlarmRepeatMs) {
+    startedAt_ = now;  // No catch-up bursts after a delayed loop.
+    elapsed = 0;
+  }
+  const uint16_t period = pulse_ + kBeepGapMs;
+  if (elapsed >= uint32_t(count_) * period - kBeepGapMs) {
+    if (repeat_ == None) stop();
+    else drive(false);
+    return;
+  }
+  drive(uint16_t(elapsed) % period < pulse_);
+}
+
+void Buzzer::alarm(Error error) {
+  // A live leak takes audible priority over a motor fault. Neither is
+  // silenced or restarted by polling, another abort or a failed clear.
+  if (repeat_ == LeakFault || (repeat_ == MotorFault && error != LeakFault)) return;
+  switch (error) {
+    case LeakFault:  play(3, Long, LeakFault); break;
+    case MotorFault: play(5, Short, MotorFault); break;
+    case Aborted:    play(2, Long); break;
+    case ScaleFault: play(3, Short); break;
+    case Timeout:    play(4, Short); break;
+    default:         stop(); break;
+  }
+}
+
 void Controller::begin() {
   hw_.outputsOff();
+  buzzer_.stop();
   phase_ = Phase::Idle;
   fault_ = None;
   healthy_ = qualified_ = false;
@@ -382,7 +470,12 @@ void Controller::latch(Error error) {
     elapsedMs_ = phaseAt_ - startedAt_;
   }
   phase_ = Phase::Fault;
-  if (fault_ == None) fault_ = error;  // Preserve the first fault.
+  if (fault_ == None) {
+    fault_ = error;  // Preserve the first fault for status and clear.
+    buzzer_.alarm(error);
+  } else if (error == MotorFault || error == LeakFault) {
+    buzzer_.alarm(error);
+  }
 }
 
 bool Controller::checkInputs() {
@@ -418,6 +511,14 @@ Error Controller::validate(const Command& c) {
   }
 }
 
+Error Controller::testBeep() {
+  tick(false);
+  if (fault_ != None) return fault_;
+  if (busy() || buzzer_.active()) return Busy;
+  buzzer_.play(1, Buzzer::Short);
+  return None;
+}
+
 Error Controller::execute(const Command& c, bool modbus) {
   // ABORT must not service a due pending start first, even for a single pulse.
   if (c.opcode == Abort) {
@@ -433,6 +534,7 @@ Error Controller::execute(const Command& c, bool modbus) {
   // USB diagnostics and automatic Modbus polls are read-only.
   if (c.opcode == Status) return fault_;
   if (c.opcode == Clear) {
+    if (startup_) buzzer_.stop();
     cancelStartup();
     if (busy()) return Busy;  // CLEAR is not a substitute for ABORT.
     if (!healthy_) return fault_;
@@ -441,6 +543,7 @@ Error Controller::execute(const Command& c, bool modbus) {
     releaseScale();
     if (fault_ == Interrupted && !hw_.saveNextId(nextId_)) return Interrupted;
     lastModbusId_ = 0;
+    if (fault_ != None) buzzer_.play(2, Buzzer::Short);
     fault_ = None;
     phase_ = Phase::Idle;
     channel_ = scale_ = 0;
@@ -455,6 +558,7 @@ Error Controller::execute(const Command& c, bool modbus) {
   if (!qualified_) return NotReady;
   if (modbus && c.seq != nextId_) return SequenceError;
 
+  buzzer_.stop();  // Keep the Mega quiet through tare, operation and settling.
   // Keep manual HIGH through validation of a HIGH start. A failed write or
   // new fault can still drop it immediately because no motor has started.
   if (c.opcode != Rinse && !(c.opcode == Trigger && c.flags == 1))
@@ -538,6 +642,7 @@ void Controller::finish() {
   phaseAt_ = hw_.nowMs();
   elapsedMs_ = phaseAt_ - startedAt_;
   phase_ = Phase::Idle;
+  buzzer_.play(1, Buzzer::Short);
 }
 
 void Controller::releaseScale() {
@@ -597,12 +702,19 @@ bool Controller::pollScale(bool& fresh) {
 
 void Controller::tick(bool allowScaleIo) {
   checkInputs();
+  buzzer_.service();  // Also runs while the RS-485 transmitter is draining.
   if (startup_) {
     // Any unhealthy sample cancels startup permanently, so healthySince_ is
     // still the boot timestamp. Expiry also runs during serial transmission.
     const uint32_t age = hw_.nowMs() - healthySince_;
-    if (age >= kManualHighEndMs) cancelStartup();
-    else if (allowScaleIo && age >= kHealthyBeforeClearMs) selectRail(true);
+    if (age >= kManualHighEndMs) {
+      const bool wasHigh = railHigh_;
+      cancelStartup();
+      if (wasHigh) buzzer_.play(1, Buzzer::Long);
+    } else if (allowScaleIo && !railHigh_ && age >= kHealthyBeforeClearMs) {
+      selectRail(true);
+      buzzer_.play(2, Buzzer::Short);
+    }
     return;
   }
   // Return manual controls to LOW after a commanded HIGH run. Never override
@@ -878,7 +990,7 @@ static const char kHelpText[] =
     "Motor Board Controller 2 (115200 baud)\r\n"
     "Manual speed is HIGH from 0.5 to 20 s after reset, then LOW.\r\n"
     "A run, clear, abort or fault ends manual HIGH.\r\n"
-    "help | list | status | clear | abort\r\n"
+    "help | list | status | clear | abort | beep\r\n"
     "<motor> = Sauce1..15 or Milk1..7\r\n"
     "trigger <motor> <seconds> [speed] (LOW, speed=HIGH)\r\n"
     "rinse <seconds> (HIGH, 0.1-600 s)\r\n"
@@ -1069,9 +1181,11 @@ void UsbConsole::service() {
   const bool parsed = !line_.invalid() && parseCli(line, command);
   const bool help = !line_.invalid() && singleWord(line, "help");
   const bool list = !line_.invalid() && singleWord(line, "list");
+  const bool beep = !line_.invalid() && singleWord(line, "beep");
   // Never wait for TX before ABORT, nor defer a conflicting start until idle.
   if (!executed_) {
-    const Error error = help || list ? None : parsed ? controller_.execute(command) : BadArgs;
+    const Error error = help || list ? None : beep ? controller_.testBeep() :
+                        parsed ? controller_.execute(command) : BadArgs;
     controller_.result(error, 0, pendingResult_);
     pendingHigh_ = controller_.speedHigh();
     pendingWeight_ = controller_.hasWeight();
@@ -1097,9 +1211,11 @@ void UsbConsole::service() {
     const bool state = parsed && (command.opcode == Status || command.opcode == Abort);
     const char* ack = state ? "state" :
                       error != None ? "rejected" : start ? "accepted" : "ok";
-    const char* name = help ? "help" : list ? "list" :
+    const char* name = help ? "help" : list ? "list" : beep ? "beep" :
                        parsed ? commandName(command.opcode) : "invalid";
     if (machine) machineReply(name, ack, prefix);
+    else if (beep && error != None) append("beep rejected | %s\r\n", errorName(error));
+    else if (beep) append("Buzzer test | 1 short beep\r\n");
     else operatorReply(command, name, prefix);
   }
   line_.reset();
@@ -1147,6 +1263,9 @@ class MegaHardware : public Hardware {
   }
   void selectRail(bool high) override {
     digitalWrite(kRelayPin, high == kHighRailRelayLevel ? HIGH : LOW);
+  }
+  void setBuzzer(bool on) override {
+    digitalWrite(A4, on ? HIGH : LOW);
   }
   uint16_t restoreNextId() override { return journal.restoreNextId(); }
   bool saveNextId(uint16_t next) override { return journal.saveNextId(next); }
@@ -1244,7 +1363,7 @@ void setup() {
   pinMode(kRelayPin, OUTPUT);
   safeOutput(kRs485DirectionPin);
   safeOutput(kStatusPin);
-  safeOutput(A4);  // Buzzer left silent: direct-drive current is not qualified.
+  safeOutput(A4);  // Active-HIGH buzzer driver, silent until the first event.
   pinMode(kFaultPin, INPUT_PULLUP);
   pinMode(A5, INPUT); pinMode(A8, INPUT);
   safeOutput(A6); safeOutput(A9);

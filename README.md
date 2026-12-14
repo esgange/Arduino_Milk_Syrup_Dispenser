@@ -5,7 +5,9 @@
 The current Mega 2560 sketch is [motor_board_controller_2.ino](motor_board_controller_2/motor_board_controller_2.ino).
 Keep its companion files in the same folder. At startup it prints the command guide
 and boot status over USB at 115200 baud. Serial Monitor shows grams and seconds.
-Use `@status` for the detailed USB v2 reply. See the [USB guide](motor_board_controller_2/USB_TESTING.md)
+Use `@status` for the detailed USB v2 reply. Send `beep` for a single short
+buzzer test while idle. See [Mega buzzer codes](motor_board_controller_2/README.md#mega-buzzer-codes),
+the [USB guide](motor_board_controller_2/USB_TESTING.md)
 and the [standalone Arduino IDE export](standalone/README.md).
 
 **Upgrade the boards together.** Mega firmware `0x0300` requires the new

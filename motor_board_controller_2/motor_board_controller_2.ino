@@ -46,6 +46,9 @@ class MegaHardware : public Hardware {
   void selectRail(bool high) override {
     digitalWrite(kRelayPin, high == kHighRailRelayLevel ? HIGH : LOW);
   }
+  void setBuzzer(bool on) override {
+    digitalWrite(A4, on ? HIGH : LOW);
+  }
   uint16_t restoreNextId() override { return journal.restoreNextId(); }
   bool saveNextId(uint16_t next) override { return journal.saveNextId(next); }
   bool sendScale(uint8_t scale, uint8_t action, uint16_t dose, uint16_t target) {
@@ -142,7 +145,7 @@ void setup() {
   pinMode(kRelayPin, OUTPUT);
   safeOutput(kRs485DirectionPin);
   safeOutput(kStatusPin);
-  safeOutput(A4);  // Buzzer left silent: direct-drive current is not qualified.
+  safeOutput(A4);  // Active-HIGH buzzer driver, silent until the first event.
   pinMode(kFaultPin, INPUT_PULLUP);
   pinMode(A5, INPUT); pinMode(A8, INPUT);
   safeOutput(A6); safeOutput(A9);

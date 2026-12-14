@@ -16,6 +16,14 @@ struct Fake : Hardware {
   uint16_t armedTarget = 0;
   unsigned starts = 0, relays = 0, reads = 0;
   bool high = false, armOk = true, readOk = true, faultDuringRead = false;
+  bool sounding = false;
+  unsigned pulses = 0;
+  void setBuzzer(bool on) override {
+    assert(on != sounding);
+    assert(!on || !active);
+    sounding = on;
+    if (on) ++pulses;
+  }
   Inputs input = {false, false};
   ScaleSample sample = {0, 0, 0, scale_v2::Valid};
   uint16_t next = 1;
@@ -429,6 +437,146 @@ static std::string drainUsb(UsbConsole& usb) {
   while (usb.hasOutput()) { text += usb.outputByte(); usb.consumeOutput(); }
   return text;
 }
+// Check every millisecond through the last falling edge. tick(false)
+// exercises the path used during RS-485 transmission.
+static void expectBeeps(Rig& r, unsigned count, unsigned width) {
+  const unsigned before = r.hw.pulses;
+  const unsigned end = count * (width + 150) - 150;
+  for (unsigned t = 0; t < end; ++t) {
+    assert(r.hw.sounding == (t % (width + 150) < width));
+    r.advance(1, false);
+  }
+  assert(!r.hw.sounding && r.hw.pulses == before + count - 1);
+}
+static void testBuzzerStartupAndUsb() {
+  for (uint32_t boot : {0u, UINT32_MAX - 525u, UINT32_MAX - 20100u}) {
+    Rig r(true, boot);
+    assert(r.hw.high && r.hw.pulses == 1);
+    expectBeeps(r, 2, 50);
+    UsbConsole usb(r.c); usb.begin();
+    assert(drainUsb(usb).find("abort | beep\r\n") != std::string::npos);
+    for (auto line : {"help\n", "list\n", "status\n", "beep 3\n", "beepx\n"}) {
+      feedUsb(usb, line); drainUsb(usb);
+      assert(!r.hw.sounding && r.hw.pulses == 2);
+    }
+    uint8_t out[27];
+    assert(transact(r, frame({Status, 0}), out) == 27 && r.hw.pulses == 2);
+    feedUsb(usb, "  BeEp \t\r");
+    feedUsb(usb, "\n");
+    assert(drainUsb(usb) == "Buzzer test | 1 short beep\r\n");
+    feedUsb(usb, "beep\n");
+    assert(drainUsb(usb) == "beep rejected | Busy\r\n");
+    expectBeeps(r, 1, 50);
+    feedUsb(usb, "@beep\n");
+    assert(drainUsb(usb).find("kind=reply cmd=beep ack=ok usb=2 rc=0") == 0);
+    expectBeeps(r, 1, 50);
+    assert(!r.hw.active && !r.hw.starts && !r.hw.armedScale && !r.hw.saves && r.hw.high);
+    r.advance(19999 - (r.hw.now - boot));
+    assert(r.hw.pulses == 4 && !r.hw.sounding && r.hw.high);
+    r.advance(1, false); assert(!r.hw.high);
+    expectBeeps(r, 1, 300);
+    // Expired one-shots never wake up at half or full millis() rollover.
+    for (uint32_t delta : {0x80000000u, 0x80000000u, 10001u}) {
+      r.hw.now += delta; r.c.tick();
+      assert(!r.hw.sounding && r.hw.pulses == 5 && !r.hw.high);
+    }
+  }
+  Rig locked(false); locked.advance(20500); assert(!locked.hw.pulses);
+}
+static void testBuzzerRunsAndStops() {
+  for (auto op : {trigger(), rinse(), dispense()}) {
+    Rig r;
+    assert(r.hw.sounding && r.c.execute(op) == None && !r.hw.sounding);
+    UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
+    feedUsb(usb, "beep\n");
+    assert(drainUsb(usb) == "beep rejected | Busy\r\n");
+    if (op.opcode == Dispense) {
+      r.advance(3250); r.hw.sample.weightX10 = 500; r.advance(600);
+      assert(r.hw.active && !r.hw.high && !r.hw.sounding);
+      r.hw.sample.weightX10 = 1000; r.advance(549);
+    } else {
+      r.advance(1149);
+    }
+    assert(r.c.busy() && !r.hw.sounding && r.hw.pulses == 1);
+    r.advance(1); assert(!r.c.busy() && !r.hw.active && r.c.fault() == None);
+    expectBeeps(r, 1, 50);
+    r.advance(21000); assert(r.hw.pulses == 2);  // No startup expiry after handoff.
+  }
+  for (Error reason : {Aborted, ScaleFault, Timeout}) {
+    Rig r;
+    auto op = dispense(); op.timeoutS = 1;
+    assert(r.c.execute(op) == None);
+    if (reason == Aborted) {
+      uint8_t out[27];
+      assert(transact(r, frame({Abort, 5}), out) == 27 && out[6] == Aborted);
+    } else if (reason == ScaleFault) {
+      r.hw.readOk = false; r.advance(50);
+    } else r.advance(1000);
+    assert(r.c.fault() == reason && !r.hw.active);
+    assert(r.c.testBeep() == reason && r.c.execute(cmd(Status)) == reason);
+    if (reason == Aborted) expectBeeps(r, 2, 300);
+    else expectBeeps(r, reason == ScaleFault ? 3 : 4, 50);
+    const unsigned pulses = r.hw.pulses;
+    assert(r.c.execute(cmd(Abort)) == reason);
+    r.advance(21000); assert(!r.hw.sounding && r.hw.pulses == pulses);
+    assert(r.c.execute(cmd(Clear)) == None);
+    expectBeeps(r, 2, 50);
+    assert(r.c.execute(cmd(Clear)) == None && !r.hw.sounding);
+  }
+}
+static void testBuzzerRepeatingAlarms() {
+  Fake wet; wet.input.leak = true;
+  Controller bootFault(wet); bootFault.begin();
+  assert(wet.sounding && !wet.high && bootFault.fault() == LeakFault);
+  wet.input.leak = false; bootFault.tick();
+  wet.now = 500; bootFault.tick();
+  assert(wet.sounding && !wet.high && !wet.starts);
+  // Clearing mid-pulse stops the alarm, then plays the two clear chirps.
+  assert(bootFault.execute(cmd(Clear)) == None && !wet.sounding);
+  wet.now = 650; bootFault.tick(); assert(wet.sounding);
+  wet.now = 700; bootFault.tick(); assert(!wet.sounding);
+  wet.now = 850; bootFault.tick(); assert(wet.sounding);
+  wet.now = 900; bootFault.tick(); assert(!wet.sounding);
+  wet.now = 10000; bootFault.tick(); assert(!wet.sounding && !wet.high);
+  for (bool leak : {false, true}) {
+    Rig r(true, UINT32_MAX - 1600);
+    assert(r.c.execute(rinse()) == None);
+    r.advance(200); assert(r.hw.active == 23);
+    r.hw.input = {!leak, leak};
+    r.c.tick(false);
+    const Error error = leak ? LeakFault : MotorFault;
+    assert(!r.hw.active && r.c.fault() == error);
+    const unsigned count = leak ? 3 : 5, width = leak ? 300 : 50;
+    for (int i = 0; i < 3; ++i) {
+      const uint32_t at = r.hw.now;
+      expectBeeps(r, count, width);
+      assert(r.c.execute(cmd(Clear)) == error && r.c.testBeep() == error);
+      if (i == 2) break;
+      const unsigned pulses = r.hw.pulses;
+      r.advance(9999 - (r.hw.now - at));
+      assert(!r.hw.sounding && r.hw.pulses == pulses);
+      r.advance(1, false); assert(r.hw.sounding);
+    }
+    r.hw.input = {false, false}; r.c.tick();
+    assert(r.c.execute(cmd(Clear)) == NotReady);
+    r.advance(500);
+    assert(r.c.execute(cmd(Clear)) == None);
+    expectBeeps(r, 2, 50);
+    const unsigned pulses = r.hw.pulses;
+    r.advance(21000); assert(!r.hw.sounding && r.hw.pulses == pulses);
+  }
+  // A leak overrides a sounding startup code, with a gap between them.
+  Rig r; r.hw.input.leak = true; r.c.tick();
+  assert(!r.hw.sounding && !r.hw.high);
+  r.advance(149); assert(!r.hw.sounding); r.advance(1);
+  expectBeeps(r, 3, 300);
+  // Physical alarms can still be heard after a prior software stop.
+  Rig stopped; stopped.advance(250); stopped.c.execute(cmd(Abort));
+  expectBeeps(stopped, 2, 300);
+  stopped.hw.input.motorFault = true; stopped.c.tick(); expectBeeps(stopped, 5, 50);
+  stopped.hw.input.leak = true; stopped.c.tick(); expectBeeps(stopped, 3, 300);
+  assert(stopped.c.fault() == Aborted);
+}
 static void testManualStartupWindow() {
   for (uint32_t boot : {0u, UINT32_MAX - 1000u}) {
     Fake hw; hw.now = hw.offAt = boot;
@@ -677,7 +825,8 @@ static void testResetAndOperatorConsole() {
   feedUsb(usb, "rinse 5\n");
   assert(drainUsb(usb) == "rinse rejected | Aborted\r\n" && !r.hw.active);
   for (int i = 0; i < 3; ++i) {
-    r.hw.high = false; r.hw.now = r.hw.offAt = 0;
+    r.hw.high = r.hw.sounding = false;  // setup() preloads both outputs LOW.
+    r.hw.now = r.hw.offAt = 0;
     Controller restart(r.hw); restart.begin();
     UsbConsole console(restart); console.begin();
     assert(drainUsb(console).find("Boot | IDLE\r\n") != std::string::npos);
@@ -762,7 +911,7 @@ static void testTransactions() {
   assert(transact(r, start, out) == 27 && out[6] == SequenceError);
   assert(transact(r, frame({Rinse,2,1}), out) == 27 && out[6] == None);
   r.advance(150); assert(r.hw.saves == 2 && r.hw.starts == 2 && r.hw.active == 23);
-  r.hw.high = false; Controller reboot(r.hw); reboot.begin();
+  r.hw.high = r.hw.sounding = false; Controller reboot(r.hw); reboot.begin();
   assert(!r.hw.active && reboot.fault() == None && reboot.nextId() == 3);
   assert(reboot.lastModbusId() == 0 && !reboot.busy() && reboot.channel() == 0);
   r.hw.now += 500; reboot.tick(); assert(r.hw.high && !r.hw.active && r.hw.starts == 2);
@@ -841,6 +990,7 @@ static void testJournal() {
 static void stressDose(Rig& r, uint32_t index) {
   const uint8_t channel = 1 + index % 22;
   const unsigned starts = r.hw.starts;
+  const unsigned pulses = r.hw.pulses;
   r.hw.sample = {0, 0, 0, scale_v2::Valid};
   auto poll = [&r](int count) {
     while (count--) { r.hw.now += 50; r.c.tick(); }
@@ -862,6 +1012,7 @@ static void stressDose(Rig& r, uint32_t index) {
   assert(!r.hw.active && r.c.phase() == Phase::Finishing);
   poll(10);
   assert(r.c.phase() == Phase::Idle && r.c.fault() == None);
+  assert(r.hw.sounding && r.hw.pulses == pulses + 1);
   assert(!r.hw.active && r.hw.starts == starts + 2 && r.hw.saves == r.hw.starts / 2);
   uint16_t regs[11];
   r.c.result(None, 0, regs);
@@ -873,7 +1024,9 @@ static void testStress() {
   for (uint32_t i = 0; i < 1000000; ++i) {
     const uint32_t before = r.hw.now;
     stressDose(r, i);
-    r.hw.now += 5600;
+    r.hw.now += 50; r.c.tick();
+    assert(!r.hw.sounding);
+    r.hw.now += 5550;
     r.c.tick();
     assert(r.hw.now - before == 10000);
     if (r.hw.now < before) ++wraps;
@@ -892,8 +1045,9 @@ int main(int argc, char** argv) {
   testFaultsEveryPhase(); testScaleAndTare(); testDispenseAndNoRestart();
   testSlowdownStops(); testStarvationAndWrap(); testModbus(); testReceiveAndCli(); testFuzz();
   testManualStartupWindow(); testManualCommandHandoff(); testManualLowAfterRun();
+  testBuzzerStartupAndUsb(); testBuzzerRunsAndStops(); testBuzzerRepeatingAlarms();
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
   testResetAndOperatorConsole(); testFreshSamples(); testTransactions(); testLongUptimeAndFragments(); testJournal();
-  puts("PASS: 24 test groups, including resets, startup relay, USB transport and 60,000 malformed/random Modbus frames");
+  puts("PASS: 27 test groups, including buzzer patterns, resets, USB and 60,000 malformed/random Modbus frames");
 }

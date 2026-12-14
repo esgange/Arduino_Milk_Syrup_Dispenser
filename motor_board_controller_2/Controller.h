@@ -39,6 +39,7 @@ class Hardware {
   // Called only after outputsOff and relay settling; channel is 1..23.
   virtual void outputOn(uint8_t channel) = 0;
   virtual void selectRail(bool high) = 0;
+  virtual void setBuzzer(bool on) = 0;
   virtual bool armScale(uint8_t scale, uint16_t dose, uint16_t targetX10) = 0;
   virtual void cancelScale(uint8_t scale, uint16_t dose) = 0;
   // Persist only the next ID, never a running command or a fault.
@@ -46,12 +47,34 @@ class Hardware {
   virtual bool saveNextId(uint16_t nextId) = 0;
   virtual bool readScale(uint8_t scale, ScaleSample& sample) = 0;
 };
+
+// One pattern at a time. Never queue sounds after the event has passed.
+class Buzzer {
+ public:
+  explicit Buzzer(Hardware& hw) : hw_(hw) {}
+  enum Pulse : uint16_t { Short = 50, Long = 300 };
+  void play(uint8_t count, Pulse pulse, Error repeat = None);
+  void stop();
+  void service();
+  void alarm(Error error);
+  bool active() const { return count_ != 0; }
+ private:
+  Hardware& hw_;
+  uint32_t startedAt_ = 0;
+  uint8_t count_ = 0;
+  Pulse pulse_ = Short;
+  Error repeat_ = None;
+  bool high_ = false, waitGap_ = false;
+  void drive(bool high);
+};
+
 class Controller {
  public:
   explicit Controller(Hardware& hardware, bool commissioned = kHardwareCommissioned)
-      : hw_(hardware), commissioned_(commissioned) {}
+      : hw_(hardware), buzzer_(hardware), commissioned_(commissioned) {}
   void begin();
   void tick(bool allowScaleIo = true);
+  Error testBeep();  // USB only, never a Modbus start.
   Error execute(const Command& command, bool modbus = false);
   uint16_t nextId() const { return nextId_; }
   uint16_t lastModbusId() const { return lastModbusId_; }
@@ -68,6 +91,7 @@ class Controller {
   bool hasWeight() const { return started_ && operation_ == Dispense && haveSample_; }
  private:
   Hardware& hw_;
+  Buzzer buzzer_;
   const bool commissioned_;
   Phase phase_ = Phase::Idle;
   Error fault_ = None;

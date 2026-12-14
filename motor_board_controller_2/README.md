@@ -41,7 +41,7 @@ The authoritative table is [hardware-map.csv](hardware-map.csv), derived from th
 | RS-485 UART | Serial1: TX D18, RX D19; CN5.1=A, CN5.2=B |
 | I2C | D20=SDA, D21=SCL; Milk scale 0x2A, Sauce scale 0x2B |
 | Status indicator | D13 through R12 to CN32; HIGH while busy |
-| Buzzer | A4 held LOW; direct-drive current not qualified |
+| Buzzer | A4 active-HIGH driver input, LOW when silent |
 
 D47 is unused and never driven by this sketch. CN2/CN3: pin 1=GND, 2=SCL, 3=SDA, 4=LOW (not 5 V). Mega VIN is also LOW. Driver logic uses the board 5 V rail from the Mega as wired.
 
@@ -83,6 +83,44 @@ during a commanded HIGH operation. Keep buttons released during transitions,
 resets and automatic operation. Verify the relay supply, contact polarity
 and independent shutdown with the actual wiring before powered tests.
 
+## Mega buzzer codes
+
+The Mega drives an active-HIGH buzzer module on A4. Each short beep lasts
+50 ms, matching the scale. A long beep lasts 300 ms. Beeps in a pattern
+are 150 ms apart from the end of one beep to the start of the next.
+
+| Event | Sound | Repeat |
+| --- | --- | --- |
+| Startup selects manual HIGH | 2 short | Once |
+| Manual HIGH expires at 20 s | 1 long | Once |
+| Dispense, trigger or rinse finishes successfully | 1 short | Once |
+| `clear` successfully releases a fault | 2 short | Once |
+| Abort | 2 long | Once |
+| Scale fault | 3 short | Once |
+| Timeout | 4 short | Once |
+| Motor fault | 5 short | Every 10 s |
+| Leak fault | 3 long | Every 10 s |
+
+The two startup sounds follow actual speed selection. A command taking
+over speed ends the startup timer silently. An accepted run stops earlier
+sounds. The Mega stays quiet through tare, motor operation and settling.
+The separate scale can still beep when it finishes tare. The completion
+beep confirms the controller finished its sequence. Check the delivered
+amount separately.
+
+Motor and leak patterns repeat from the start of each sequence until a
+successful `clear` or reset. A leak has audible priority over a motor fault.
+Either can replace an earlier sound, while `status` keeps the first latched
+fault. An active physical input trips again at boot. Repeated polls, failed
+clear attempts and a second abort cannot mute or restart an alarm.
+
+Send `beep` over USB for one short test beep while idle. It leaves the
+speed timer, motor outputs, scales and transaction ID alone. A run or
+another sound returns `Busy`. A latched fault returns its error. There is
+no sound for status polls, help, list, rejected commands or clearing an
+already idle controller. Timing uses unsigned elapsed milliseconds and
+runs alongside the controller without a delay loop or sound queue.
+
 ## Operating behavior
 
 - All motor/rinser output latches are set LOW before their pin direction is enabled. D23 starts LOW, then follows the startup window above. External enable pull-downs and interlocks are still required during bootloader and reset intervals.
@@ -109,6 +147,7 @@ The guide goes only to the USB console.
 help
 list
 status
+beep
 clear
 abort
 trigger Milk1 1.0

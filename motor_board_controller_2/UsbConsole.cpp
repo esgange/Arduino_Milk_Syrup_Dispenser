@@ -10,7 +10,7 @@ static const char kHelpText[] =
     "Motor Board Controller 2 (115200 baud)\r\n"
     "Manual speed is HIGH from 0.5 to 20 s after reset, then LOW.\r\n"
     "A run, clear, abort or fault ends manual HIGH.\r\n"
-    "help | list | status | clear | abort\r\n"
+    "help | list | status | clear | abort | beep\r\n"
     "<motor> = Sauce1..15 or Milk1..7\r\n"
     "trigger <motor> <seconds> [speed] (LOW, speed=HIGH)\r\n"
     "rinse <seconds> (HIGH, 0.1-600 s)\r\n"
@@ -201,9 +201,11 @@ void UsbConsole::service() {
   const bool parsed = !line_.invalid() && parseCli(line, command);
   const bool help = !line_.invalid() && singleWord(line, "help");
   const bool list = !line_.invalid() && singleWord(line, "list");
+  const bool beep = !line_.invalid() && singleWord(line, "beep");
   // Never wait for TX before ABORT, nor defer a conflicting start until idle.
   if (!executed_) {
-    const Error error = help || list ? None : parsed ? controller_.execute(command) : BadArgs;
+    const Error error = help || list ? None : beep ? controller_.testBeep() :
+                        parsed ? controller_.execute(command) : BadArgs;
     controller_.result(error, 0, pendingResult_);
     pendingHigh_ = controller_.speedHigh();
     pendingWeight_ = controller_.hasWeight();
@@ -229,9 +231,11 @@ void UsbConsole::service() {
     const bool state = parsed && (command.opcode == Status || command.opcode == Abort);
     const char* ack = state ? "state" :
                       error != None ? "rejected" : start ? "accepted" : "ok";
-    const char* name = help ? "help" : list ? "list" :
+    const char* name = help ? "help" : list ? "list" : beep ? "beep" :
                        parsed ? commandName(command.opcode) : "invalid";
     if (machine) machineReply(name, ack, prefix);
+    else if (beep && error != None) append("beep rejected | %s\r\n", errorName(error));
+    else if (beep) append("Buzzer test | 1 short beep\r\n");
     else operatorReply(command, name, prefix);
   }
   line_.reset();

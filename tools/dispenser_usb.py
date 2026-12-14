@@ -30,6 +30,7 @@ NUMERIC_FIELDS = ("rc", "error", "status", "phase", "channel", "scale",
 HELP = """Commands (one at a time):
   list                              show motor names and channels
   status                            show controller state and last recorded weight
+  beep                              test the idle Mega buzzer with one short beep
   clear                             clear recovered faults; never starts a motor
   abort                             stop and latch Aborted
   trigger Milk1 0.5                  timed LOW (0.1..600 seconds)
@@ -99,7 +100,7 @@ def parse_request(line):
     if not parts:
         raise ValueError("Enter a command; use help for syntax.")
     command = parts[0].lower()
-    if command in ("status", "clear", "abort", "help", "list") and len(parts) == 1:
+    if command in ("status", "clear", "abort", "help", "list", "beep") and len(parts) == 1:
         return Request(command, command)
     if command == "trigger" and len(parts) in (3, 4):
         channel = motor(parts[1])
@@ -287,7 +288,9 @@ class Client:
         if response["rc"]:
             self.emit(("STATE: " if request.command == "status" else "REJECTED: ") + describe(response))
             return response
-        if request.starts:
+        if request.command == "beep":
+            self.emit("Buzzer test | 1 short beep")
+        elif request.starts:
             if response["status"] != 1 or response["channel"] != request.channel:
                 self.ready = False
                 raise SessionError("Start reply does not identify the requested active operation; outcome unknown.")
