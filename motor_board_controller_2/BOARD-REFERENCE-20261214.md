@@ -1,11 +1,45 @@
 # Mega serial reference · 14 December 2026
 
+## Mega 0x0300 upload
+
+On 14 December 2026 at 12:49 Dubai time, the Mega 2560 received the
+modular Controller 2 sketch from [`2ec8d22`](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/commit/2ec8d2286868a8a60fcf6607ebda47b0e2a096b2).
+External motor power was disconnected and the manual controls were idle.
+Only the Mega was programmed. The [matching scale firmware and Modbus
+changes](RELIABILITY.md) are required before automatic dispensing.
+
+- Arduino CLI 1.5.1 and Arduino AVR Boards 1.8.6 built the sketch for
+  `arduino:avr:mega:cpu=atmega2560`. The host regression tests passed.
+- The bootloader reported signature `0x1e9801`. Before programming, avrdude
+  read the previous flash and EEPROM with writes disabled. Both Intel HEX
+  files passed checksum and address checks. The flash contained the
+  `Mega One-Shot Dispenser` banner. All 4,096 EEPROM bytes read as `0xFF`.
+- The local backup folder `.tools/backups/mega-before-upload-20261214-b3zOOa/`
+  holds both readbacks, the new HEX, checksums and verification logs.
+  The old flash is a binary backup. Its source revision remains unknown.
+- The programmer wrote and verified all 19,028 application bytes.
+  The new HEX SHA-256 is
+  `6ef524753edea23a1509c3324352b3ede711c3b8d3d10ec6a5a3b9cf8965d5f8`.
+
+At 115200 baud the board printed help automatically. The `list` reply
+confirmed Sauce1–15, Milk1–7 and the rinser on D49. A second `status`
+after 21 seconds showed the same idle state with no intervening reset.
+
+```text
+kind=reply cmd=status ack=state usb=2 rc=0 error=0 error_name=None status=0 phase=0 phase_name=idle channel=0 scale=0 weight_x10=0 elapsed_x10=0 commissioned=1
+```
+
+Only `status` and `list` were sent. Status ends the startup HIGH window.
+Relay timing, GPIO levels, scale feedback and powered operation remain untested.
+
+## Previous Mega One-Shot firmware
+
 The operator reported that the Mega was connected by USB with external motor
 power disconnected. These notes preserve the operator's Serial Monitor
 transcript. The installed build is unidentified.
 The [November upload record](UPLOAD-20261105.md) describes an earlier build.
 
-## Serial Monitor transcript
+### Serial Monitor transcript
 
 The operator confirmed that the banner and full command guide appear
 automatically at startup, through the line ending in `omit for low speed`.
@@ -64,7 +98,7 @@ of `0.000 s`. The only `status` reply precedes both commands, so the state
 and fault flag after the abort remain unknown. The transcript omits the
 input that produced the unknown-command reply.
 
-## Comparison for future firmware work
+### Comparison for future firmware work
 
 | Feature | Installed firmware, as shown | Controller 2 at `7345b6f` (version `0x0201`) |
 | --- | --- | --- |
