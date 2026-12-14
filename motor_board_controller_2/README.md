@@ -4,9 +4,9 @@ Arduino Mega 2560 firmware for the restored Dispenser Motor Controller: **22 mot
 
 For the current USB workflow, start with [USB control, manual Arduino IDE upload, and testing](USB_TESTING.md). The optional [Python console](../tools/dispenser_usb.py) keeps one serial session open and distinguishes acceptance, completion, and faults.
 
-The [14 December negative weight update](BOARD-REFERENCE-20261214.md#negative-weight-update)
-was verified on the Mega. Both installed v2 scales answered `status`
-during startup HIGH and again after the change to LOW.
+The [14 December Mega upload](BOARD-REFERENCE-20261214.md#zero-check-retries-and-overload-detection)
+includes zero check retries and the `OverLoad` fault. Both installed v2 scales
+answered `status` during startup HIGH and again after the change to LOW.
 
 The previous Mega One-Shot firmware used the same motor pins with 14 Sauce and 8 Milk channels.
 Check the physical connections from channel 15 onward before powered tests.

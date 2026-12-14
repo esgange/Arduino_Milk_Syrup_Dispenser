@@ -1,5 +1,32 @@
 # Mega serial reference · 14 December 2026
 
+## Zero check retries and overload detection
+
+At 15:21 Dubai time on 14 December 2026 the Mega 2560 received
+[`4249617`](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/commit/4249617430e8aefb7f9665cbe468d1bc50aa78a2).
+The operator confirmed motor power off and controls idle. The previous
+firmware matched `bb2bc59`. The programmer verified all 23,854 firmware
+bytes and confirmed all 4,096 EEPROM bytes matched the backup. Both
+Nano Every scales kept their existing firmware.
+
+The Mega now repeats the three-reading zero check if the weight drifts
+before motor start. A valid over-range report above 999.0 g after tare
+latches `OverLoad` (error 14, status 10). Simulation covered both behaviors.
+The live check sent only `status` at 115200 baud. No dispense was requested.
+
+```text
+Boot | IDLE
+Manual speed=HIGH
+> status
+IDLE | speed=HIGH | Sauce scale=online | Milk scale=online
+Manual speed=LOW
+> status
+IDLE | speed=LOW | Sauce scale=online | Milk scale=online
+```
+
+Local backups, the firmware image and verification logs are in
+`.tools/backups/mega-before-upload-20261214-ySfE85/`.
+
 ## Negative weight update
 
 At 14:52 Dubai time on 14 December 2026 the Mega 2560 received
