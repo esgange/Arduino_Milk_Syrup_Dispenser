@@ -10,8 +10,9 @@ which was compiled and tested locally.
 
 Read the [v3 upgrade checklist](RELIABILITY.md) first. Use the matching Nano
 Every scale firmware on both units and update the reference master if used.
-A reset with an unfinished operation or uncleared fault inhibits startup HIGH
-and new starts. Check the dose and fault inputs before an explicit clear.
+A reset clears prior faults and discards the previous operation. Check the
+amount already delivered before sending any new request. An active leak or
+motor fault at startup will trip again.
 
 ## Manual Arduino IDE upload
 
@@ -28,11 +29,9 @@ and new starts. Check the dose and fault inputs before an explicit clear.
 4. Click **Verify**, then **Upload**. Wait for the successful upload message.
 5. Open **Serial Monitor**. Set **115200 baud** and **Newline** (CRLF also works).
    Opening the port may reset the board and reopen the [manual HIGH window](README.md#manual-buttons-and-the-startup-relay).
-   Startup prints the available reset flags, then the same
-   command guide as `help`, followed by the `kind=boot` status line. Wait about
-   three seconds, then send
-   `status`. This build reports `kind=reply cmd=status`, `usb=2`, and `commissioned=1`.
-   A `kind=boot` line is a startup snapshot, not acknowledgement of your command.
+   Startup prints the same command guide as `help` and a boot line.
+   Wait about three seconds and send `status`. With healthy inputs and no
+   run or stop command, expect `IDLE | speed=HIGH`.
 
 The IDE compiles the sketch folder, including the accompanying C++ files; no
 third-party Arduino libraries are needed. See the official
@@ -49,69 +48,67 @@ help
 list
 ```
 
-These commands do not request an actuator start. A dry/healthy board should report
-`status=0 phase=0`; an asserted fault is reported and latched. Investigate the
-input or wiring rather than disabling protection. `commissioned=0` means the
-uploaded firmware is locked. Missing `usb=2` means it predates this USB update.
-
-The startup guide and `help` describe the manual speed setting.
+These commands leave the manual speed timer alone. On a healthy board the
+startup guide is followed by these messages over the first 20 seconds.
 
 ```text
-Motor speed is HIGH for manual use from 0.5 to 20 s after boot
-or until the first command or fault.
+Boot | IDLE
+Manual speed=HIGH
+Manual speed=LOW
 ```
 
-The Mega leaves motor outputs off during this window. Pressing a manual
-button can run a motor. If the controller stays idle, manual speed returns
-to LOW at 20 seconds.
+The first speed change occurs at 0.5 s and the second at 20 s from
+controller startup. The speed describes the Mega's selection. There is no
+feedback from the relay contacts. Motor and rinser outputs remain off.
+A parallel button can still run a motor. A new run takes over the speed.
+`clear`, `abort` or a new fault ends the manual window. A live fault
+at startup gives a specific reason such as
+`Boot | FAULT LeakFault | Manual HIGH blocked`.
 
-The Serial Monitor displays reset flags, the startup guide, boot status and
-command replies. Send `help` to display the guide again
-if you opened the monitor after startup and missed it. Printing the guide
-does not execute any commands. Sending `help`, `list` or `status` ends the manual
-HIGH window. The Python console sends `status` on connection.
+The reset button, a power interruption that restarts the board and a
+watchdog reset all start a fresh session. An old `Aborted` or `Interrupted`
+cannot block HIGH. A stopped or interrupted dose never resumes.
+
+### Reading replies
+
+| Example reply | Meaning |
+| --- | --- |
+| `IDLE \| speed=LOW` | The controller is idle and manual speed is LOW. |
+| `rinse accepted \| duration=10.0 s` | The Mega accepted a ten-second rinse. Poll `status` for progress. |
+| `RUNNING \| speed=HIGH \| motor=Milk1 \| weight=12.3 g \| elapsed=3.3 s` | Current motor, latest recorded dose weight and time since acceptance. |
+| `FAULT Aborted \| motor=Rinser \| elapsed=7.8 s` | The operator stopped the rinse 7.8 seconds after acceptance. |
+| `rinse rejected \| Aborted` | The stop is still latched in this session. |
+| `Cleared \| IDLE` | The controller cleared the fault. Manual HIGH only reopens on reset. |
+
+The Mega reports weight only when a dose has produced a valid sample. It
+keeps the last recorded value and elapsed time after stopping. Check
+`status` for an idle result with the expected last motor or a named fault.
+A reset or `clear` discards those details and cannot confirm completion.
+`abort` immediately latches `Aborted` even from idle. An earlier active fault
+keeps priority. `clear` requires stopped outputs and 500 ms of healthy inputs.
 
 The Mega reuses a fixed 640-byte reply buffer and holds at most one further
-complete line. Neither board stores a growing log. The Mega rotates a fixed recovery record in EEPROM. The Python console writes
-to the terminal without creating files. The scale disables periodic and
-per-dose debug output by default. If a separate program records serial output
-to disk, set a size or rotation limit in that program.
+complete line. It emits no periodic log. The two startup speed notices
+appear only when the selected speed changes during manual startup.
+Neither board stores an expanding log. The Python console prints to the
+terminal without creating files. Limit retention in any external recorder.
 
-There are no unsolicited completion/fault lines: send `status` to observe progress,
-completion, or a latched fault. A long gap in polling does not disable the firmware's
-fault and timeout checks. Do not paste a batch of commands; this is not a pipelined
-console. `help` and `list` finish with their own `kind=reply` line.
+### Structured replies for software
 
-Useful response fields:
+Prefix each command with `@`, for example `@status`. These requests use
+the USB v2 `kind=reply` fields. `@help` and `@list` print their guide before
+the structured acknowledgement. Once a machine request arrives the console
+suppresses any remaining startup notices. Bare commands still return short
+operator replies. A new `Boot |` line always marks a fresh session.
 
-| Field | Meaning |
+| USB v2 field | Meaning |
 | --- | --- |
-| `kind=boot` / `kind=reply` | Startup snapshot / command response |
-| `cmd` | Command being acknowledged; `invalid` means parsing failed |
-| `ack=accepted` | A start was accepted; **not** evidence of completion or fluid delivery |
-| `ack=rejected` | Command failed; inspect `error` / `error_name` |
-| `ack=state` | Status snapshot or the resulting fault after an executed abort |
-| `ack=ok` | Non-start command acknowledged; inspect status too |
-| `rc` / `error` / `error_name` | Command result and numeric/named error |
-| `status` | 0 idle, 1 active, 2 motor fault, 3 leak fault, 4 scale fault, 5 timeout, 6 aborted, 8 serial link fault, 9 interrupted |
-| `phase` / `phase_name` | Idle, taring, motor-off delay, relay settling, running, finishing, fault |
-| `channel` | 1–15 Sauce1–15, 16–22 Milk1–7, 23 rinser, 0 none |
-| `weight_x10` | Last recorded grams ×10; **not a fresh idle scale reading** |
-| `elapsed_x10` | Time since acceptance, seconds ×10; freezes when stopped |
-| `commissioned` | Software motor permission, not electrical qualification |
-
-For a successful start, expect `ack=accepted status=1`. Poll `status` until
-`status=0 phase=0` with the selected channel retained, or until a fault/abort state.
-A boot/reset or a clear is not proof of completion.
-
-Starting with firmware `0x0202`, an executed `abort` reports the latched fault
-immediately, even from idle. The usual reply includes
-`cmd=abort ack=state usb=2 rc=1 error=8 error_name=Aborted status=6 phase=6 phase_name=fault`.
-If there was an earlier fault, the reply identifies that fault instead.
-Subsequent `status` reports the same error. After the inputs have been healthy
-for 500 ms, `clear` returns to idle without starting anything. `clear` while
-busy returns Busy. Use the updated Python console with this firmware. It also
-recognizes the older `ack=ok rc=0 error=0` abort reply with a fault status.
+| `cmd` / `ack` | Command name and `accepted`, `rejected`, `state` or `ok`. An accepted start still requires polling. |
+| `rc` / `error` / `error_name` | Result and error. An executed abort normally returns `ack=state` with `error=8`. |
+| `status` / `phase` / `phase_name` | [Controller state and phase](README.md#modbus-rtu) |
+| `channel` / `scale` | Channel 1–22 or rinser 23, scale 1 Milk or 2 Sauce. Zero means none. |
+| `weight_x10` / `elapsed_x10` | Tenths of grams and seconds. Divide by ten, so `elapsed_x10=78` means 7.8 seconds. |
+| `commissioned` | 1 enables motor commands in software, 0 locks them. |
 
 ## Optional Python console
 
@@ -141,14 +138,14 @@ Opening a Mega serial port may reset it and interrupt a current operation. Keep 
 session open for a test sequence. The client waits three seconds (configurable with
 `--startup-wait 1..15`), discards startup/old output, sends an invalid control-byte
 line to discard any unfinished command from a previous terminal, and queries
-`status`. The invalid line cannot start an actuator; its expected BadArgs response
-establishes synchronization. No automatic `clear` is sent. This client requires the
-updated `usb=2` replies; the earlier uploaded firmware remains usable through the
-Serial Monitor, but must be updated before using this client.
+`status`. The invalid line cannot start an actuator. Its expected BadArgs
+response advertises `prefix=@` on this build. The client then adds `@` to
+each command automatically. It also accepts earlier USB v2 firmware that
+always returns structured replies. It sends no automatic `clear`.
 
 At `dispenser>` enter the same commands as in Serial Monitor. The client also
 accepts explicit `low`/`high` for trigger, translating them into the existing wire
-syntax. For example, `trigger Sauce1 0.5 high` sends `trigger Sauce1 0.5 speed`.
+syntax. For example, `trigger Sauce1 0.5 high` sends `@trigger Sauce1 0.5 speed` on this build.
 Its `help` describes its commands; `quit` closes the connection.
 
 After a start, the console prints **ACCEPTED (not completed)**, polls status every
@@ -170,7 +167,7 @@ before issuing another start. **Never repeat a start merely because its reply wa
 lost.** Closing a serial connection is not confirmation of abort.
 
 Use one controlling application and no Modbus master during these USB tests.
-USB replies have command labels. Channel and elapsed checks cannot distinguish
+Structured USB replies have command labels. Channel and elapsed checks cannot distinguish
 every intervening command from another controller. Modbus starts use a separate
 [transaction ID check](README.md#modbus-rtu). A partial USB line expires
 after 2 s and is discarded through its terminator. Use Serial Monitor with
@@ -193,10 +190,10 @@ bypass a physical fault to make a test run.
 | `trigger Sauce1 0.5 speed` | D2 HIGH for 0.5 s; HIGH supply selected; no scale needed |
 | `rinse 0.3` | D49 HIGH for 0.3 s after settling; confirms rinse duration is adjustable |
 | `trigger Milk1 5`, then `rinse 1` while active in Serial Monitor | Wait for the trigger reply first; rinse is rejected Busy and is not queued |
-| `abort` from idle, during an operation or during the speed change | Outputs off, pending start cancelled, Aborted error 8 latched until cleared |
+| `abort` from idle, during an operation or during the speed change | Outputs off, pending start cancelled, Aborted error 8 latched until clear or reset |
 | `clear` after recovery | Idle, outputs remain off |
-| Clean reset with no incoming commands | All motor and rinser pins LOW. With healthy inputs, D23 goes HIGH at 500 ms and LOW at 20 s. |
-| Send `status` during startup HIGH | D23 returns LOW and stays LOW until a command requests HIGH or the Mega resets. |
+| Reset after an abort or interrupted run | All motor and rinser pins LOW. With healthy inputs, D23 goes HIGH at 500 ms and LOW at 20 s. |
+| Send `status` during startup HIGH | Reports `IDLE \| speed=HIGH`. The timer continues to 20 s. |
 | Command a HIGH run across 20 s | The motor runs for the requested time. D23 returns LOW after completion and the 100 ms motor-off wait. |
 
 The manual buttons can hold driver enables active even during a software

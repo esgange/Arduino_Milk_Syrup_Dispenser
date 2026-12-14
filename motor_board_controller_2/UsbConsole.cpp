@@ -1,14 +1,15 @@
 #include "UsbConsole.h"
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 
 namespace mbc2 {
 // One shared guide for power-up/reset and the explicit USB help command.
 // This is queued text only; it never executes the example commands.
 static const char kHelpText[] =
-    "Motor Board Controller 2 - USB debug (115200 baud)\r\n"
-    "Motor speed is HIGH for manual use from 0.5 to 20 s after boot\r\n"
-    "or until the first command or fault.\r\n"
+    "Motor Board Controller 2 (115200 baud)\r\n"
+    "Manual speed is HIGH from 0.5 to 20 s after reset, then LOW.\r\n"
+    "A run, clear, abort or fault ends manual HIGH.\r\n"
     "help | list | status | clear | abort\r\n"
     "<motor> = Sauce1..15 or Milk1..7\r\n"
     "trigger <motor> <seconds> [speed] (LOW, speed=HIGH)\r\n"
@@ -68,24 +69,111 @@ static bool singleWord(const char* text, const char* word) {
   while (*text == ' ' || *text == '\t') ++text;
   return !*text;
 }
-void UsbConsole::status(const uint16_t r[11], const char* kind, const char* command,
-                        const char* acknowledgement, const char* prefix) {
-  snprintf(output_, sizeof(output_),
-           "%skind=%s cmd=%s ack=%s usb=2 rc=%u error=%u error_name=%s "
-           "status=%u phase=%u phase_name=%s channel=%u scale=%u "
-           "weight_x10=%u elapsed_x10=%u commissioned=%u\r\n",
-           prefix, kind, command, acknowledgement, r[0], r[1], errorName(r[1]),
-           r[2], r[7], phaseName(r[7]), r[8], r[6], r[4], r[5], r[10]);
-  length_ = strlen(output_);
-  sent_ = 0;
+// The operator console and the optional software interface share a single
+// bounded output buffer. Never wait on the UART while formatting a reply.
+void UsbConsole::append(const char* format, ...) {
+  va_list args;
+  va_start(args, format);
+  const size_t room = sizeof(output_) - length_;
+  const int n = vsnprintf(output_ + length_, room, format, args);
+  va_end(args);
+  if (n > 0) length_ += size_t(n) < room ? size_t(n) : room - 1;
 }
+
+void UsbConsole::machineReply(const char* name, const char* ack, const char* prefix) {
+  const uint16_t* r = pendingResult_;
+  append("%skind=reply cmd=%s ack=%s usb=2 %src=%u error=%u error_name=%s "
+         "status=%u phase=%u phase_name=%s channel=%u scale=%u "
+         "weight_x10=%u elapsed_x10=%u commissioned=%u\r\n",
+         prefix, name, ack, sync_ ? "prefix=@ " : "", r[0], r[1], errorName(r[1]),
+         r[2], r[7], phaseName(r[7]), r[8], r[6], r[4], r[5], r[10]);
+}
+
 void UsbConsole::begin() {
-  // Longest combination of status fields fits in 196 bytes, including CRLF.
   static_assert(sizeof(kHelpText) + 200 <= sizeof(output_), "USB help needs more space");
-  uint16_t regs[11];
-  controller_.result(controller_.fault(), 0, regs);
-  status(regs, "boot", "none", "state", kHelpText);
+  length_ = sent_ = 0;
+  showManual_ = controller_.manualStartup();
+  announcedHigh_ = false;
+  append("%s", kHelpText);
+  if (controller_.fault() != None)
+    append("Boot | FAULT %s | Manual HIGH blocked\r\n", errorName(controller_.fault()));
+  else if (!showManual_)
+    append("Boot | IDLE | Motor commands locked\r\n");
+  else
+    append("Boot | IDLE\r\n");
 }
+
+void UsbConsole::manualNotice() {
+  // Two transitions at most, no periodic log. Report the selected speed,
+  // not a physical contact measurement. Machine clients get replies only.
+  if (!showManual_ || receiving_ || hasOutput()) return;
+  if (!controller_.manualStartup()) showManual_ = false;
+  const bool high = controller_.speedHigh();
+  if (controller_.busy() || (high == announcedHigh_ && controller_.fault() == None)) return;
+  length_ = sent_ = 0;
+  if (controller_.fault() != None)
+    append("FAULT %s | Manual HIGH blocked\r\n", errorName(controller_.fault()));
+  else
+    append("Manual speed=%s\r\n", high ? "HIGH" : "LOW");
+  announcedHigh_ = high;
+}
+
+void UsbConsole::operatorReply(const Command& c, const char* name, const char* prefix) {
+  const uint16_t* r = pendingResult_;
+  const Error error = static_cast<Error>(r[1]);
+  const Phase phase = static_cast<Phase>(r[7]);
+  if (*prefix) {
+    append("%s", prefix);
+    return;
+  }
+  if (error == BadArgs && !strcmp(name, "invalid")) {
+    append("Invalid command. Type help.\r\n");
+    return;
+  }
+  if (c.opcode != Status && c.opcode != Abort && error != None) {
+    append("%s rejected | %s\r\n", name, errorName(error));
+    return;
+  }
+  if (c.opcode == Clear) {
+    append("Cleared | IDLE\r\n");
+    return;
+  }
+
+  const bool start = c.opcode != Status && c.opcode != Abort;
+  if (start) append("%s accepted", name);
+  else if (error != None) append("FAULT %s", errorName(error));
+  else {
+    const char* state = "STARTING";
+    switch (phase) {
+      case Phase::Idle: state = "IDLE"; break;
+      case Phase::Taring: state = "TARING"; break;
+      case Phase::Running: state = "RUNNING"; break;
+      case Phase::Finishing: state = "FINISHING"; break;
+      case Phase::DeadTime: case Phase::RelaySettle: state = "WAITING"; break;
+      case Phase::Fault: state = "FAULT"; break;
+    }
+    append("%s | speed=%s", state, pendingHigh_ ? "HIGH" : "LOW");
+    if (!r[10]) append(" | locked");
+  }
+  if (r[8] && c.opcode != Rinse) {
+    append(phase == Phase::Idle ? " | last=" : " | motor=");
+    if (r[8] == 23) append("Rinser");
+    else if (r[8] <= kSauceCount) append("Sauce%u", r[8]);
+    else append("Milk%u", unsigned(r[8] - kSauceCount));
+  }
+  // The controller stores tenths. Render fixed-point decimals without AVR float printf.
+  if (c.opcode == Dispense)
+    append(" | target=%u.%u g | timeout=%u s", c.targetX10 / 10U, c.targetX10 % 10U, c.timeoutS);
+  else if (start) {
+    append(" | duration=%u.%u s", c.durationX10 / 10U, c.durationX10 % 10U);
+    if (c.opcode == Trigger) append(" | speed=%s", c.flags ? "HIGH" : "LOW");
+  } else if (r[8]) {
+    if (pendingWeight_) append(" | weight=%u.%u g", r[4] / 10U, r[4] % 10U);
+    append(" | elapsed=%u.%u s", r[5] / 10U, r[5] % 10U);
+  }
+  append("\r\n");
+}
+
 void UsbConsole::expireLine() {
   if (receiving_ && controller_.nowMs() - lineStarted_ >= kUsbLineDeadlineMs)
     line_.feed('\0');  // Discard through the next terminator, including any suffix.
@@ -97,6 +185,7 @@ void UsbConsole::feed(char byte) {
     receiving_ = true;
     lineStarted_ = controller_.nowMs();
   }
+  if (byte == '\x18') sync_ = true;  // CAN invalidates even a partial line.
   if (line_.feed(byte)) {
     receiving_ = false;
     lineReady_ = true;
@@ -104,19 +193,25 @@ void UsbConsole::feed(char byte) {
 }
 void UsbConsole::service() {
   expireLine();
-  if (!lineReady_) return;
+  if (!lineReady_) { manualNotice(); return; }
+  const char* line = line_.line();
+  const bool machine = sync_ || line[0] == '@';
+  if (line[0] == '@') ++line;
   Command command;
-  const bool parsed = !line_.invalid() && parseCli(line_.line(), command);
-  const bool help = !line_.invalid() && singleWord(line_.line(), "help");
-  const bool list = !line_.invalid() && singleWord(line_.line(), "list");
+  const bool parsed = !line_.invalid() && parseCli(line, command);
+  const bool help = !line_.invalid() && singleWord(line, "help");
+  const bool list = !line_.invalid() && singleWord(line, "list");
   // Never wait for TX before ABORT, nor defer a conflicting start until idle.
   if (!executed_) {
-    if (help || list) controller_.cancelStartup();
     const Error error = help || list ? None : parsed ? controller_.execute(command) : BadArgs;
     controller_.result(error, 0, pendingResult_);
+    pendingHigh_ = controller_.speedHigh();
+    pendingWeight_ = controller_.hasWeight();
+    if (machine || !controller_.manualStartup()) showManual_ = false;
     executed_ = true;
   }
   if (hasOutput()) return;
+  length_ = sent_ = 0;
   {
     const char* prefix = "";
     if (help) {
@@ -134,10 +229,12 @@ void UsbConsole::service() {
     const bool state = parsed && (command.opcode == Status || command.opcode == Abort);
     const char* ack = state ? "state" :
                       error != None ? "rejected" : start ? "accepted" : "ok";
-    status(pendingResult_, "reply", help ? "help" : list ? "list" :
-           parsed ? commandName(command.opcode) : "invalid", ack, prefix);
+    const char* name = help ? "help" : list ? "list" :
+                       parsed ? commandName(command.opcode) : "invalid";
+    if (machine) machineReply(name, ack, prefix);
+    else operatorReply(command, name, prefix);
   }
   line_.reset();
-  lineReady_ = executed_ = false;
+  lineReady_ = executed_ = sync_ = false;
 }
 }  // namespace mbc2

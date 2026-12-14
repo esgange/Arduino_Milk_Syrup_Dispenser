@@ -15,28 +15,30 @@ Milk1–7, and channel 23 to the rinser. It embeds the `BoardConfig`, `Controlle
 `ScaleProtocol`, `OperationJournal`, `UsbConsole` and Mega sketch sources. Motor commands are enabled with
 `kHardwareCommissioned = true`. Physical fault shutdowns, timeouts, abort, relay
 delays, the one-actuator restriction, and Modbus fault reporting remain active.
-On a healthy startup, manual motor speed is HIGH from 0.5 s until 20 s
-or the first command or fault. The Mega leaves motor and rinser outputs off. A manual
+Each reset clears prior faults and discards the previous operation. With
+healthy inputs, manual speed is HIGH from 0.5 s to 20 s unless a run, `clear`,
+`abort` or a new fault intervenes. Status polls leave the timer alone.
+At startup the Mega leaves motor and rinser outputs off. A manual
 button can run a motor independently, even during abort. Read the
 [manual button and relay notes](../motor_board_controller_2/README.md#manual-buttons-and-the-startup-relay)
 before testing. A timed trigger or rinse must start within 1 s of acceptance.
 
 `abort` immediately reports the latched fault (normally Aborted, error 8)
-and blocks new starts until `clear` succeeds. During dispensing, the motor
+and blocks new starts until `clear` succeeds or the board resets. During dispensing, the motor
 stops for 500 ms before the relay selects LOW and remains off for another
 50 ms while the relay settles.
 
 Disconnect external motor power before uploading. Select Arduino Mega or Mega
 2560 / ATmega2560, using Arduino AVR Boards 1.8.6. The standalone sketch compiled
-with 19,044 bytes of flash and 2,987 bytes of static RAM. This build has not
+with 20,456 bytes of flash and 3,401 bytes of static RAM. This build has not
 been uploaded to the Mega.
 
 After a successful manual upload, open Serial Monitor at 115200 baud / New Line.
-Startup prints MCUSR, the same command guide as `help` and boot status. Wait
-about three seconds and send `status`. Expect `usb=2 commissioned=1`. If you missed
-startup output, send `help` to show the guide again. Both commands end startup HIGH.
-`commissioned=0` or `Hardware lock: ON` means the earlier disabled firmware is
-still running. A 662-byte build is not this controller sketch.
+Startup prints the command guide and `Boot | IDLE` or a named fault.
+On a healthy idle board, expect `Manual speed=HIGH` at 0.5 s and
+`Manual speed=LOW` at 20 s. `help` repeats the guide. `status` shows
+the selected speed, with elapsed seconds and measured grams when available.
+Use `@status` for detailed USB v2 fields.
 
 See [USB testing instructions](../motor_board_controller_2/USB_TESTING.md) for
 commands and the separate logic/powered test procedures. The electrical hardware

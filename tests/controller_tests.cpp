@@ -19,14 +19,14 @@ struct Fake : Hardware {
   Inputs input = {false, false};
   ScaleSample sample = {0, 0, 0, scale_v2::Valid};
   uint16_t next = 1;
-  bool frozen = false, interrupted = false, saveOk = true;
-  unsigned cancels = 0;
-  bool restore(uint16_t& id) override { id = next; return !interrupted; }
-  bool save(uint16_t id, bool pending) override {
+  bool frozen = false, saveOk = true;
+  unsigned cancels = 0, saves = 0;
+  uint16_t restoreNextId() override { return next; }
+  bool saveNextId(uint16_t id) override {
     assert(!active);
     if (!saveOk) return false;
     next = id;
-    interrupted = pending;
+    ++saves;
     return true;
   }
   uint32_t nowMs() const override { return now; }
@@ -145,7 +145,7 @@ static void testCommissioningAndValidation() {
   c = dispense(); c.softPctX10 = 1001; assert(r.c.execute(c) == BadArgs);
   c = dispense(); c.slowPctX10 = 1001; assert(r.c.execute(c) == BadArgs);
   assert(r.c.execute(cmd(99)) == InvalidCommand);
-  assert(!r.hw.starts && !r.hw.high && r.hw.relays == 2);  // Boot HIGH, command LOW.
+  assert(!r.hw.starts && r.hw.high && r.hw.relays == 1);  // No accepted command.
 }
 static void testInterlockAndTiming() {
   Rig idle;
@@ -466,14 +466,15 @@ static void testManualStartupWindow() {
   assert(!locked.hw.relays && !locked.hw.starts);
   Fake early; Controller c(early); c.begin();
   assert(c.execute(rinse()) == NotReady);
-  early.now = 1000; c.tick(); assert(!early.relays && !early.starts);
+  early.now = 1000; c.tick(); assert(early.high && !early.starts);
 }
 static void testManualCommandHandoff() {
   for (const char* line : {"help\n", "list\n", "status\n", "clear\n", "abort\n"}) {
     Rig r; UsbConsole usb(r.c); usb.begin();
     assert(r.hw.high && usb.hasOutput());
-    feedUsb(usb, line);  // End startup even if the boot reply is still draining.
-    assert(!r.hw.high && r.hw.relays == 2 && !r.hw.starts);
+    feedUsb(usb, line);  // The boot reply is still draining.
+    const bool stop = !strcmp(line, "clear\n") || !strcmp(line, "abort\n");
+    assert(r.hw.high == !stop && r.hw.relays == (stop ? 2u : 1u) && !r.hw.starts);
     r.advance(20000); assert(!r.hw.high && r.hw.relays == 2 && !r.hw.starts);
   }
   Rig r; uint8_t out[27];
@@ -481,10 +482,10 @@ static void testManualCommandHandoff() {
   assert(transact(r, corrupt, out) == 0 && r.hw.high);
   auto foreign = frame({Status, 2}); foreign[0] = 2; fixCrc(foreign);
   assert(transact(r, foreign, out) == 0 && r.hw.high);
-  assert(transact(r, frame({Status, 3}), out) == 27 && !r.hw.high);
-  r.advance(1000); assert(!r.hw.high && !r.hw.starts);
+  assert(transact(r, frame({Status, 3}), out) == 27 && r.hw.high);
+  r.advance(1000); assert(r.hw.high && !r.hw.starts);
   assert(r.c.execute(rinse()) == None);
-  r.advance(99); assert(!r.hw.high && !r.hw.active);
+  r.advance(99); assert(r.hw.high && r.hw.relays == 1 && !r.hw.active);
   r.advance(1); assert(r.hw.high && !r.hw.active);
   r.advance(50); assert(r.hw.active == 23);
   Rig low; assert(low.c.execute(trigger()) == None && !low.hw.high);
@@ -544,11 +545,10 @@ static void testBoundedUsbOutput() {
   Rig r; UsbConsole usb(r.c); usb.begin();
   const std::string boot = drainUsb(usb);
   assert(boot.size() < 640);
-  assert(boot.find("Motor speed is HIGH for manual use from 0.5 to 20 s after boot\r\n"
-                   "or until the first command or fault.\r\n") != std::string::npos);
+  assert(boot.find("Manual speed is HIGH from 0.5 to 20 s after reset, then LOW.") != std::string::npos);
   for (unsigned i = 0; i < 10000; ++i) {
-    feedUsb(usb, "help\n");
-    feedUsb(usb, "status\n");
+    feedUsb(usb, "@help\n");
+    feedUsb(usb, "@status\n");
     assert(usb.hasOutput() && !usb.canReceive());
     const auto text = drainUsb(usb);
     assert(text.size() < 640 && text.find("kind=reply cmd=help") != std::string::npos);
@@ -566,12 +566,11 @@ static void testUsbRepliesAndAbort() {
   for (unsigned i = 0; i < 12; ++i) {
     bootPrefix += usb.outputByte(); usb.consumeOutput();
   }
-  feedUsb(usb, "trigger Milk1 0.1\n");
+  feedUsb(usb, "@trigger Milk1 0.1\n");
   assert(r.c.busy() && !r.hw.starts);
   const std::string boot = bootPrefix + drainUsb(usb);
-  assert(boot.find("Motor Board Controller 2 - USB debug") == 0);
-  assert(boot.find("kind=boot cmd=none ack=state usb=2") != std::string::npos);
-  assert(boot.find("channel=0") != std::string::npos);
+  assert(boot.find("Motor Board Controller 2 (115200 baud)") == 0);
+  assert(boot.find("Boot | IDLE\r\n") != std::string::npos);
   usb.service();
   const std::string accepted = drainUsb(usb);
   assert(accepted.find("kind=reply cmd=trigger ack=accepted") == 0);
@@ -579,10 +578,10 @@ static void testUsbRepliesAndAbort() {
   assert(accepted.find("channel=16 scale=1") != std::string::npos);
   assert(accepted.find("commissioned=1\r\n") != std::string::npos);
   r.advance(100);  // Relay has changed; output will be due at 150 ms.
-  feedUsb(usb, "status\n");
+  feedUsb(usb, "@status\n");
   // ABORT must stop a due start while the STATUS reply is still unsent.
   r.hw.now += 50;
-  feedUsb(usb, "abort\n");
+  feedUsb(usb, "@abort\n");
   assert(r.c.fault() == Aborted && r.hw.starts == 0);
   assert(!usb.canReceive());
   const std::string oldStatus = drainUsb(usb);
@@ -594,16 +593,16 @@ static void testUsbRepliesAndAbort() {
   assert(aborted.find("rc=1 error=8 error_name=Aborted") != std::string::npos);
   assert(aborted.find("status=6 phase=6") != std::string::npos);
   r.advance(1000); assert(!r.hw.starts && !usb.hasOutput());
-  feedUsb(usb, "status\n");
+  feedUsb(usb, "@status\n");
   assert(drainUsb(usb).find("error=8 error_name=Aborted") != std::string::npos);
-  feedUsb(usb, "clear\n");
+  feedUsb(usb, "@clear\n");
   assert(drainUsb(usb).find("cmd=clear ack=ok") != std::string::npos);
   assert(!r.hw.starts);
 }
 static void testUsbBusyAndCompletion() {
   Rig r; UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
-  feedUsb(usb, "trigger Sauce1 0.1 speed\n");
-  feedUsb(usb, "rinse 2\n");  // Old start acknowledgement remains queued.
+  feedUsb(usb, "@trigger Sauce1 0.1 speed\n");
+  feedUsb(usb, "@rinse 2\n");  // Old start acknowledgement remains queued.
   assert(r.c.channel() == 1);
   r.advance(250); assert(!r.c.busy() && r.hw.starts == 1);
   drainUsb(usb); usb.service();
@@ -611,13 +610,13 @@ static void testUsbBusyAndCompletion() {
   assert(busy.find("cmd=rinse ack=rejected") != std::string::npos);
   assert(busy.find("error=1 error_name=Busy") != std::string::npos);
   r.advance(1000); assert(!r.c.busy() && r.hw.starts == 1);
-  feedUsb(usb, "status\n");
+  feedUsb(usb, "@status\n");
   const auto done = drainUsb(usb);
   assert(done.find("cmd=status ack=state") != std::string::npos);
   assert(done.find("status=0 phase=0") != std::string::npos);
   assert(done.find("channel=1 scale=2") != std::string::npos);
   assert(done.find("elapsed_x10=2") != std::string::npos);
-  feedUsb(usb, "rinse 0.3\n");
+  feedUsb(usb, "@rinse 0.3\n");
   assert(drainUsb(usb).find("channel=23 scale=0") != std::string::npos);
   r.advance(449); assert(r.hw.active == 23);
   r.advance(1); assert(!r.hw.active);
@@ -626,8 +625,8 @@ static void testUsbHelpFaultsAndInvalid() {
   Rig r; UsbConsole usb(r.c); usb.begin();
   const auto boot = drainUsb(usb);
   assert(boot.find("<motor> = Sauce1..15 or Milk1..7\r\n") != std::string::npos);
-  assert(boot.find("kind=boot cmd=none ack=state usb=2") != std::string::npos);
-  assert(boot.find("commissioned=1\r\n") == boot.size() - strlen("commissioned=1\r\n"));
+  assert(boot.find("Boot | IDLE\r\n") != std::string::npos);
+  assert(boot.find("kind=") == std::string::npos);
   assert(!r.hw.starts && r.hw.relays == 1 && r.hw.high && !r.hw.armedTarget && !r.c.busy());
   for (const char* command : {"help\n", "  HELP \t\n", "list\n"}) {
     feedUsb(usb, command);
@@ -636,10 +635,9 @@ static void testUsbHelpFaultsAndInvalid() {
     assert(text.find("pin") == std::string::npos);
     for (size_t i = 1; i < text.size(); ++i)
       assert(text[i - 1] != 'D' || text[i] < '0' || text[i] > '9');
-    assert(text.find("kind=reply cmd=") != std::string::npos);
-    assert(text.find("commissioned=1\r\n") == text.size() - strlen("commissioned=1\r\n"));
-    if (text.find("cmd=help") != std::string::npos)
-      assert(text.substr(0, text.find("kind=")) == boot.substr(0, boot.find("kind=")));
+    assert(text.find("kind=") == std::string::npos && text.find("x10") == std::string::npos);
+    if (text.find("Motor Board Controller") == 0)
+      assert(text == boot.substr(0, boot.find("Boot |")));
     else {
       assert(text.find("Channels 1-15   Sauce1..Sauce15 (s1..s15)\r\n"
                        "Channels 16-22  Milk1..Milk7 (m1..m7)\r\n"
@@ -649,23 +647,71 @@ static void testUsbHelpFaultsAndInvalid() {
   assert(!r.hw.starts && !r.c.busy());
   feedUsb(usb, "trigger Milk1 10");
   feedUsb(usb, "\x18\n");  // Host synchronization poisons any stale partial start.
-  assert(drainUsb(usb).find("cmd=invalid ack=rejected") != std::string::npos);
+  assert(drainUsb(usb).find("cmd=invalid ack=rejected usb=2 prefix=@") != std::string::npos);
   assert(!r.c.busy());
   feedUsb(usb, (std::string(200, 'x') + "\n").c_str());
-  assert(drainUsb(usb).find("error=6 error_name=BadArgs") != std::string::npos);
+  assert(drainUsb(usb).find("Invalid command. Type help.\r\n") != std::string::npos);
   feedUsb(usb, "trigger Milk1 1\r"); drainUsb(usb);
   feedUsb(usb, "\n"); assert(!usb.hasOutput());
   r.advance(150); assert(r.hw.active == 16);
   r.hw.input.leak = true; r.c.tick();
-  feedUsb(usb, "status\n");
+  feedUsb(usb, "@status\n");
   const auto fault = drainUsb(usb);
   assert(fault.find("error=3 error_name=LeakFault") != std::string::npos);
   assert(fault.find("status=3 phase=6 phase_name=fault") != std::string::npos);
-  feedUsb(usb, "abort\n");
+  feedUsb(usb, "@abort\n");
   const auto keptFault = drainUsb(usb);
   assert(keptFault.find("cmd=abort ack=state") != std::string::npos);
   assert(keptFault.find("error=3 error_name=LeakFault status=3 phase=6") != std::string::npos);
   assert(!r.hw.active && r.c.fault() == LeakFault);
+}
+static void testResetAndOperatorConsole() {
+  Rig r; UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
+  feedUsb(usb, "rinse 10\n");
+  assert(drainUsb(usb) == "rinse accepted | duration=10.0 s\r\n");
+  r.advance(7800); assert(r.hw.active == 23);
+  feedUsb(usb, "status\n");
+  assert(drainUsb(usb) == "RUNNING | speed=HIGH | motor=Rinser | elapsed=7.8 s\r\n");
+  feedUsb(usb, "abort\n");
+  assert(drainUsb(usb) == "FAULT Aborted | motor=Rinser | elapsed=7.8 s\r\n");
+  feedUsb(usb, "rinse 5\n");
+  assert(drainUsb(usb) == "rinse rejected | Aborted\r\n" && !r.hw.active);
+  for (int i = 0; i < 3; ++i) {
+    r.hw.high = false; r.hw.now = r.hw.offAt = 0;
+    Controller restart(r.hw); restart.begin();
+    UsbConsole console(restart); console.begin();
+    assert(drainUsb(console).find("Boot | IDLE\r\n") != std::string::npos);
+    assert(restart.fault() == None && !restart.channel() && restart.nextId() == 2);
+    r.hw.now = 499; restart.tick(); console.service();
+    assert(!r.hw.high && !console.hasOutput());
+    feedUsb(console, "status\n"); assert(drainUsb(console) == "IDLE | speed=LOW\r\n");
+    ++r.hw.now; restart.tick(); console.service();
+    assert(r.hw.high && drainUsb(console) == "Manual speed=HIGH\r\n");
+    r.hw.now = 19999; restart.tick(); console.service();
+    assert(r.hw.high && !console.hasOutput());
+    feedUsb(console, "status\n"); assert(drainUsb(console) == "IDLE | speed=HIGH\r\n");
+    ++r.hw.now; restart.tick(false); console.service();
+    assert(!r.hw.high && drainUsb(console) == "Manual speed=LOW\r\n");
+    console.service();
+    assert(!console.hasOutput() && !r.hw.active && r.hw.starts == 1 && r.hw.saves == 1);
+    if (i == 2) assert(restart.execute(rinse()) == None);  // No clear required.
+  }
+  Rig dose; UsbConsole display(dose.c); display.begin(); drainUsb(display);
+  feedUsb(display, "dispense Milk1 120 50 50 45\n");
+  assert(drainUsb(display) == "dispense accepted | motor=Milk1 | target=120.0 g | timeout=45 s\r\n");
+  dose.advance(3250); dose.hw.sample.weightX10 = 123; dose.advance(50);
+  feedUsb(display, "status\n");
+  assert(drainUsb(display) == "RUNNING | speed=HIGH | motor=Milk1 | weight=12.3 g | elapsed=3.3 s\r\n");
+  feedUsb(display, "abort\n"); drainUsb(display);
+  feedUsb(display, "clear\n"); assert(drainUsb(display) == "Cleared | IDLE\r\n");
+  // Clearing a fault during motor coast does not bypass the relay delay.
+  feedUsb(display, "status\n"); assert(drainUsb(display) == "IDLE | speed=HIGH\r\n");
+  dose.advance(kMotorOffBeforeRelayMs);
+  feedUsb(display, "status\n"); assert(drainUsb(display) == "IDLE | speed=LOW\r\n");
+  Fake wet; wet.input.leak = true;
+  Controller blocked(wet); blocked.begin(); UsbConsole warning(blocked); warning.begin();
+  assert(drainUsb(warning).find("Boot | FAULT LeakFault | Manual HIGH blocked\r\n") != std::string::npos);
+  wet.now = 500; blocked.tick(); assert(!wet.high && !wet.active);
 }
 static void testFreshSamples() {
   for (uint32_t stopAt : {0u, 3050u, 3100u, 3250u, 3300u}) {
@@ -709,22 +755,27 @@ static void testTransactions() {
   assert(transact(r, status, out, 31) == 31 && out[26] == 1 && !out[28]);
   assert(transact(r, frame({Trigger,0,11,1,0}), out) == 27 && out[6] == SequenceError);
   assert(transact(r, start, out) == 27 && out[6] == None);
-  r.advance(250); assert(r.hw.starts == 1 && !r.hw.interrupted);
+  r.advance(250); assert(r.hw.starts == 1 && r.hw.saves == 1);
   assert(transact(r, status, out, 31) == 31 && out[26] == 2 && out[28] == 1);
   assert(transact(r, start, out) == 27 && out[6] == SequenceError);
   assert(transact(r, frame({Clear,0}), out) == 27 && out[6] == None);
   assert(transact(r, start, out) == 27 && out[6] == SequenceError);
   assert(transact(r, frame({Rinse,2,1}), out) == 27 && out[6] == None);
-  r.advance(150); assert(r.hw.interrupted && r.hw.starts == 2);
+  r.advance(150); assert(r.hw.saves == 2 && r.hw.starts == 2 && r.hw.active == 23);
   r.hw.high = false; Controller reboot(r.hw); reboot.begin();
-  assert(!r.hw.active && reboot.fault() == Interrupted && reboot.nextId() == 3);
-  r.hw.now += 1000; reboot.tick(); assert(!r.hw.high && !r.hw.active);
-  assert(reboot.execute(rinse()) == Interrupted);
-  assert(reboot.execute(cmd(Clear)) == None && !r.hw.interrupted);
-  assert(reboot.execute(rinse(), true) == SequenceError);
+  assert(!r.hw.active && reboot.fault() == None && reboot.nextId() == 3);
+  assert(reboot.lastModbusId() == 0 && !reboot.busy() && reboot.channel() == 0);
+  r.hw.now += 500; reboot.tick(); assert(r.hw.high && !r.hw.active && r.hw.starts == 2);
+  auto repeated = rinse(); repeated.seq = 2;
+  assert(reboot.execute(repeated, true) == SequenceError && r.hw.high);
+  repeated.seq = 3;
+  assert(reboot.execute(repeated, true) == None && reboot.busy());
   Rig failed; failed.hw.saveOk = false;
-  assert(failed.c.execute(trigger()) == Interrupted && !failed.hw.starts);
+  assert(failed.hw.high && failed.c.execute(rinse()) == Interrupted);
+  assert(!failed.hw.high && !failed.hw.starts);
   assert(failed.c.execute(cmd(Clear)) == Interrupted);
+  failed.hw.saveOk = true;
+  assert(failed.c.execute(cmd(Clear)) == None && failed.hw.saves == 1);
   Fake rollover; rollover.next = 65535;
   Controller c(rollover); c.begin(); rollover.now = 500;
   auto op = rinse(); op.seq = 65535;
@@ -742,7 +793,7 @@ static void testLongUptimeAndFragments() {
   feedUsb(usb, "trigger Milk1 0.1"); r.advance(kUsbLineDeadlineMs);
   usb.service();
   feedUsb(usb, "rinse 1\n");
-  assert(drainUsb(usb).find("cmd=invalid") != std::string::npos);
+  assert(drainUsb(usb) == "Invalid command. Type help.\r\n");
   assert(!r.hw.starts && !r.c.busy());
   feedUsb(usb, "rinse 1\n"); r.advance(150); assert(r.hw.active == 23);
   r.c.linkFault(); assert(!r.hw.active && r.c.fault() == LinkFault);
@@ -761,43 +812,30 @@ static void testJournal() {
     }
   } mem;
   OperationJournal<Memory> journal(mem);
-  uint16_t next;
-  assert(journal.restore(next) && next == 1);
+  assert(journal.restoreNextId() == 1);
   for (uint32_t i = 0; i < 66000; ++i) {
     const uint16_t id = i % 65535 + 1;
-    assert(journal.save(id, true));
+    assert(journal.saveNextId(id));
     if (i % 500 == 0 || i == 65535 || i == 65536) {
       OperationJournal<Memory> reboot(mem);
-      assert(!reboot.restore(next) && next == id);
+      assert(reboot.restoreNextId() == id);
     }
-    assert(journal.save(id, false));
   }
-  assert(journal.restore(next) && next == 465);
-  // Cutting power before writing a pending record must never admit a start.
-  // An unchanged prior clean record is OK if the write never reached EEPROM.
+  assert(journal.restoreNextId() == 465);
+  mem.data[((66000 - 1) % 512) * 8] = 0xA5;  // Pending record from prior firmware.
+  assert(journal.restoreNextId() == 465);
   for (int limit = 0; limit < 9; ++limit) {
     Memory failed = mem;
     OperationJournal<Memory> test(failed);
-    assert(test.restore(next) && next == 465);
+    assert(test.restoreNextId() == 465);
     failed.remaining = limit;
-    assert(!test.save(466, true));
-    if (test.restore(next)) assert(next == 465);
+    assert(!test.saveNextId(466));
+    OperationJournal<Memory> reboot(failed);
+    assert(reboot.restoreNextId() == 465);
   }
-  assert(journal.save(466, true));
-  // Losing power during completion leaves the dose interrupted on reboot.
-  mem.remaining = 0;
-  assert(!journal.save(466, false));
-  assert(!journal.restore(next) && next == 466);
-  mem.remaining = -1;
-  for (int limit = 0; limit < 9; ++limit) {
-    Memory failed = mem;
-    OperationJournal<Memory> test(failed);
-    assert(!test.restore(next) && next == 466);
-    failed.remaining = limit;
-    if (!test.save(467, true)) assert(!test.restore(next));
-  }
-  assert(journal.save(466, false));
-  assert(journal.restore(next) && next == 466);
+  assert(journal.saveNextId(466) && journal.restoreNextId() == 466);
+  mem.data[(66000 % 512) * 8 + 6] ^= 1;
+  assert(journal.restoreNextId() == 465);
 }
 // Optional long run. Advance in poll intervals so 115 days fit a host test.
 static void stressDose(Rig& r, uint32_t index) {
@@ -824,7 +862,7 @@ static void stressDose(Rig& r, uint32_t index) {
   assert(!r.hw.active && r.c.phase() == Phase::Finishing);
   poll(10);
   assert(r.c.phase() == Phase::Idle && r.c.fault() == None);
-  assert(!r.hw.active && r.hw.starts == starts + 2 && !r.hw.interrupted);
+  assert(!r.hw.active && r.hw.starts == starts + 2 && r.hw.saves == r.hw.starts / 2);
   uint16_t regs[11];
   r.c.result(None, 0, regs);
   assert(regs[5] == 44 && regs[4] == 1000 && regs[8] == channel);
@@ -841,7 +879,7 @@ static void testStress() {
     if (r.hw.now < before) ++wraps;
   }
   assert(wraps == 2 && r.hw.starts == 2000000 && r.hw.reads == 88000000);
-  assert(r.hw.cancels == 1000000 && !r.hw.interrupted);
+  assert(r.hw.cancels == 1000000 && r.hw.saves == 1000000);
   for (uint32_t offset = 0; offset <= 4400; ++offset) {
     Rig wrap(true, UINT32_MAX - 500 - offset);
     stressDose(wrap, offset);
@@ -856,6 +894,6 @@ int main(int argc, char** argv) {
   testManualStartupWindow(); testManualCommandHandoff(); testManualLowAfterRun();
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
-  testFreshSamples(); testTransactions(); testLongUptimeAndFragments(); testJournal();
-  puts("PASS: 23 test groups, including startup relay, USB transport and 60,000 malformed/random Modbus frames");
+  testResetAndOperatorConsole(); testFreshSamples(); testTransactions(); testLongUptimeAndFragments(); testJournal();
+  puts("PASS: 24 test groups, including resets, startup relay, USB transport and 60,000 malformed/random Modbus frames");
 }

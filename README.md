@@ -4,7 +4,8 @@
 
 The current Mega 2560 sketch is [motor_board_controller_2.ino](motor_board_controller_2/motor_board_controller_2.ino).
 Keep its companion files in the same folder. At startup it prints the command guide
-and boot status over USB at 115200 baud. See the [USB guide](motor_board_controller_2/USB_TESTING.md)
+and boot status over USB at 115200 baud. Serial Monitor shows grams and seconds.
+Use `@status` for the detailed USB v2 reply. See the [USB guide](motor_board_controller_2/USB_TESTING.md)
 and the [standalone Arduino IDE export](standalone/README.md).
 
 **Upgrade the boards together.** Mega firmware `0x0300` requires the new
@@ -14,10 +15,14 @@ also changed. Older Modbus masters sending start sequence zero are rejected.
 See the [upgrade and recovery checklist](motor_board_controller_2/RELIABILITY.md).
 USB command syntax and the 500 g calibration procedure remain unchanged.
 
-**Manual buttons share the speed relay.** With healthy inputs and no commands,
-the Mega selects HIGH motor speed from 0.5 s to 20 s after startup. It leaves all
-motor and rinser enables off. A held button can run a motor independently of
-the Mega, even during an abort. See [manual operation](motor_board_controller_2/README.md#manual-buttons-and-the-startup-relay).
+**RESET starts a new session.** The Mega discards the previous run and all
+past faults, including an abort, on every reset or power restart. With healthy
+inputs it starts idle, selects HIGH speed for manual buttons at 0.5 s and
+returns to LOW at 20 s. Status polls leave this timing alone. A run takes
+over speed selection. A new fault, `abort` or `clear` ends the manual window.
+The Mega leaves all motor and rinser enables off at startup. A held button
+can run a motor independently of the Mega, even during an abort.
+See [manual operation](motor_board_controller_2/README.md#manual-buttons-and-the-startup-relay).
 
 Channels **1–15** drive Sauce1–15, **16–22** drive Milk1–7, and **23** drives the rinser.
 See the [Mega pin and Modbus ID table](motor_board_controller_2/hardware-map.csv). D47 stays unused.

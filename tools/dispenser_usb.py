@@ -155,9 +155,18 @@ def parse_response(line):
 
 def describe(response):
     r = response
-    return (f"{STATES[r['status']]} / {PHASES[r['phase']]} | {motor_name(r['channel'])} | "
-            f"last weight {r['weight_x10'] / 10:.1f} g | elapsed {r['elapsed_x10'] / 10:.1f} s | "
-            f"error {ERRORS[r['error']]} ({r['error']}) | motor enable {r['commissioned']}")
+    fields = [PHASES[r["phase"]] if r["status"] == 1 else STATES[r["status"]]]
+    if r["channel"]:
+        fields.append(motor_name(r["channel"]))
+    if r["weight_x10"]:
+        fields.append(f"last weight {r['weight_x10'] / 10:.1f} g")
+    if r["channel"] or r["elapsed_x10"]:
+        fields.append(f"elapsed {r['elapsed_x10'] / 10:.1f} s")
+    if r["error"]:
+        fields.append(f"error {ERRORS[r['error']]} ({r['error']})")
+    if not r["commissioned"]:
+        fields.append("motor commands locked")
+    return " | ".join(fields)
 
 
 class Client:
@@ -172,6 +181,7 @@ class Client:
         self.reply_timeout, self.startup_wait, self.poll_interval = reply_timeout, startup_wait, poll_interval
         self.cancelled = cancelled
         self.buffer = bytearray()
+        self._prefix = ""
         self.ready = False
         self.in_flight = False
 
@@ -199,7 +209,7 @@ class Client:
             raise SessionError("A command is already awaiting its reply.")
         self.in_flight = True
         try:
-            data = (wire + "\n").encode("ascii")
+            data = (self._prefix + wire + "\n").encode("ascii")
             if self.port.write(data) != len(data):
                 raise SessionError("Partial serial write; command outcome unknown. Do not retry a start.")
             deadline = self.clock() + self.reply_timeout
@@ -208,6 +218,8 @@ class Client:
                 line = self._line(deadline)
                 if line is None:
                     raise SessionError(f"No complete reply to {expected}; command outcome unknown. Do not retry a start.")
+                if line.startswith("Boot | ") or (expected != "help" and line.startswith("Motor Board Controller 2")):
+                    raise SessionError("Board reset during the session. Outcome unknown. No restart was sent.")
                 if expected in ("help", "list") and not line.startswith(("kind=", "rc=")):
                     self.emit(line)
                     continue
@@ -239,6 +251,7 @@ class Client:
 
     def connect(self):
         self.ready = False
+        self._prefix = ""
         self.emit("Waiting for possible Mega reset/startup; no motor command will be sent.")
         try:
             deadline = self.clock() + self.startup_wait
@@ -251,6 +264,12 @@ class Client:
             sync = self._exchange("\x18", "invalid")
             if sync["error"] != 6:
                 raise SessionError("USB synchronization was not acknowledged as BadArgs.")
+            # Existing USB v2 boards use machine replies unconditionally.
+            # New boards advertise the per-command prefix in the sync reply.
+            prefix = sync.get("prefix", "")
+            if prefix not in ("", "@"):
+                raise SessionError("Unsupported USB command prefix.")
+            self._prefix = prefix
             response = self._exchange("status", "status")
         except OSError as error:
             raise SessionError(f"Serial startup failed: {error}.") from error

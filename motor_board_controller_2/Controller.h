@@ -41,9 +41,9 @@ class Hardware {
   virtual void selectRail(bool high) = 0;
   virtual bool armScale(uint8_t scale, uint16_t dose, uint16_t targetX10) = 0;
   virtual void cancelScale(uint8_t scale, uint16_t dose) = 0;
-  // Save before starting or after stopping, never while a motor runs.
-  virtual bool restore(uint16_t& nextId) = 0;  // false requires reconciliation
-  virtual bool save(uint16_t nextId, bool interrupted) = 0;
+  // Persist only the next ID, never a running command or a fault.
+  virtual uint16_t restoreNextId() = 0;
+  virtual bool saveNextId(uint16_t nextId) = 0;
   virtual bool readScale(uint8_t scale, ScaleSample& sample) = 0;
 };
 class Controller {
@@ -51,8 +51,6 @@ class Controller {
   explicit Controller(Hardware& hardware, bool commissioned = kHardwareCommissioned)
       : hw_(hardware), commissioned_(commissioned) {}
   void begin();
-  // USB help/list bypass execute() but still end the manual startup window.
-  void cancelStartup();
   void tick(bool allowScaleIo = true);
   Error execute(const Command& command, bool modbus = false);
   uint16_t nextId() const { return nextId_; }
@@ -65,6 +63,9 @@ class Controller {
   Error fault() const { return fault_; }
   uint8_t channel() const { return channel_; }
   uint16_t weight() const { return weight_; }
+  bool speedHigh() const { return railHigh_; }
+  bool manualStartup() const { return startup_; }
+  bool hasWeight() const { return started_ && operation_ == Dispense && haveSample_; }
  private:
   Hardware& hw_;
   const bool commissioned_;
@@ -78,7 +79,8 @@ class Controller {
   uint16_t nextId_ = 1, lastModbusId_ = 0, dose_ = 0, sampleNo_ = 0;
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
-  bool runStarted_ = false, haveSample_ = false, scaleArmed_ = false, dirty_ = false;
+  bool runStarted_ = false, haveSample_ = false, scaleArmed_ = false;
+  void cancelStartup();
   void releaseScale();
   bool pollScale(bool& fresh);
   uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;

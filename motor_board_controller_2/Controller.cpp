@@ -6,14 +6,17 @@ void Controller::begin() {
   phase_ = Phase::Idle;
   fault_ = None;
   healthy_ = qualified_ = false;
-  started_ = false;
-  // setup() has initialized the relay and all motor pins LOW.
+  started_ = runStarted_ = haveSample_ = scaleArmed_ = false;
+  channel_ = scale_ = 0;
+  operation_ = weight_ = 0;
+  elapsedMs_ = 0;
+  // setup() already set all outputs LOW. Every reset starts a new session.
+  // Only the next transaction ID survives. Never resume a command.
   railHigh_ = false;
-  dirty_ = !hw_.restore(nextId_);
+  nextId_ = hw_.restoreNextId();
   lastModbusId_ = 0;
-  startup_ = commissioned_ && !dirty_;
+  startup_ = commissioned_;
   checkInputs();
-  if (dirty_ && fault_ == None) latch(Interrupted);
 }
 
 void Controller::selectRail(bool high) {
@@ -37,10 +40,6 @@ void Controller::latch(Error error) {
     elapsedMs_ = phaseAt_ - startedAt_;
   }
   phase_ = Phase::Fault;
-  if (!dirty_) {
-    dirty_ = true;  // Do not keep writing on every tick of a persistent fault.
-    if (!hw_.save(nextId_, true) && fault_ == None) fault_ = Interrupted;
-  }
   if (fault_ == None) fault_ = error;  // Preserve the first fault.
 }
 
@@ -88,24 +87,17 @@ Error Controller::execute(const Command& c, bool modbus) {
   // must not briefly enable startup HIGH before it takes control.
   tick(false);  // A status request must never advance a pending output start.
   const Error invalid = validate(c);
-  if (startup_) {
-    // Hand HIGH straight to a timed HIGH run without pulsing the relay LOW.
-    if (invalid == None && (!modbus || c.seq == nextId_) &&
-        (c.opcode == Rinse || (c.opcode == Trigger && c.flags == 1)))
-      startup_ = false;
-    else
-      cancelStartup();
-  }
   if (invalid != None) return invalid;
+  // USB diagnostics and automatic Modbus polls are read-only.
   if (c.opcode == Status) return fault_;
   if (c.opcode == Clear) {
+    cancelStartup();
     if (busy()) return Busy;  // CLEAR is not a substitute for ABORT.
     if (!healthy_) return fault_;
     if (!qualified_) return NotReady;
     hw_.outputsOff();
     releaseScale();
-    if (dirty_ && !hw_.save(nextId_, false)) return Interrupted;
-    dirty_ = false;
+    if (fault_ == Interrupted && !hw_.saveNextId(nextId_)) return Interrupted;
     lastModbusId_ = 0;
     fault_ = None;
     phase_ = Phase::Idle;
@@ -121,6 +113,10 @@ Error Controller::execute(const Command& c, bool modbus) {
   if (!qualified_) return NotReady;
   if (modbus && c.seq != nextId_) return SequenceError;
 
+  // Keep manual HIGH through validation of a HIGH start. A failed write or
+  // new fault can still drop it immediately because no motor has started.
+  if (c.opcode != Rinse && !(c.opcode == Trigger && c.flags == 1))
+    cancelStartup();
   hw_.outputsOff();
   releaseScale();
   const uint32_t acceptedAt = hw_.nowMs();
@@ -129,9 +125,9 @@ Error Controller::execute(const Command& c, bool modbus) {
   lastModbusId_ = modbus ? dose_ : 0;
   // An interrupted write cannot leave a motor running. Recheck physical inputs
   // after committing the transaction and before any further action.
-  dirty_ = true;
-  if (!hw_.save(nextId_, true)) { latch(Interrupted); return fault_; }
+  if (!hw_.saveNextId(nextId_)) { latch(Interrupted); return fault_; }
   if (!checkInputs()) return fault_;
+  startup_ = false;  // A HIGH run takes over without pulsing the relay LOW.
   operation_ = c.opcode;
   channel_ = c.opcode == Rinse ? 23 : channelFromId(c.motorId);
   scale_ = c.opcode == Rinse ? 0 : (channel_ <= kSauceCount ? 2 : 1);
@@ -200,8 +196,6 @@ void Controller::finish() {
   phaseAt_ = hw_.nowMs();
   elapsedMs_ = phaseAt_ - startedAt_;
   phase_ = Phase::Idle;
-  if (hw_.save(nextId_, false)) dirty_ = false;
-  else latch(Interrupted);
 }
 
 void Controller::releaseScale() {

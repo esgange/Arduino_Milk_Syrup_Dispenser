@@ -99,6 +99,32 @@ class UsbClientTests(unittest.TestCase):
         self.assertGreaterEqual(clock(), 3)
         self.assertTrue(client.ready)
 
+    def test_operator_console_negotiates_structured_replies(self):
+        client, port, _, messages = self.rig([
+            (b"\x18\n", reply("invalid", error=6, prefix="@")),
+            (b"@status\n", reply()),
+            (b"@rinse 0.1\n", active("rinse", channel=23, scale=0)),
+            (b"@status\n", reply(channel=23, elapsed_x10=2)),
+            (b"@help\n", b"Motor Board Controller 2 (115200 baud)\r\nBoot | IDLE\r\n")
+        ], startup=b"Boot | IDLE\r\nManual speed=HIGH\r\n", connected=False)
+        self.assertEqual(client.connect()["status"], 0)
+        self.assertEqual(client.run(parse_request("rinse 0.1"))["status"], 0)
+        self.assertIn("Rinser | elapsed 0.2 s", messages[-1])
+        self.assertNotIn("weight", messages[-1])
+        with self.assertRaisesRegex(SessionError, "Board reset"):
+            client.command(parse_request("help"))
+        self.assertFalse(client.ready)
+        self.assertEqual(port.script, [])
+
+    def test_unknown_prefix_refused_before_status(self):
+        client, port, _, _ = self.rig([
+            (b"\x18\n", reply("invalid", error=6, prefix="unknown"))
+        ], connected=False)
+        with self.assertRaisesRegex(SessionError, "prefix"):
+            client.connect()
+        self.assertEqual(port.writes, [b"\x18\n"])
+        self.assertFalse(client.ready)
+
     def test_startup_does_not_clear_a_fault_or_run_a_motor(self):
         client, port, _, _ = self.rig([
             (b"\x18\n", reply("invalid", error=6, status=2, phase=6)),

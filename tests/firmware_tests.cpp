@@ -61,7 +61,19 @@ void checkStopped() {
 }
 int main() {
   now = UINT32_MAX - 1000;
-  nano::setup(); setup(); step(700);
+  // The previous firmware left this pending record after an abort.
+  uint8_t* record = EEPROM.memory;
+  record[0] = 0xA5; record[1] = 0xD3;
+  scale_v2::put16(record + 2, 0);
+  scale_v2::put16(record + 4, 37);
+  scale_v2::put16(record + 6, crc16(record + 1, 5));
+  nano::setup(); setup(); step(499);
+  assert(controller.nextId() == 37 && controller.fault() == None && !pins[23]);
+  step(1); assert(pins[23] && !pins[49] && !starts);
+  step(200);
+  assert(Serial.output.find("Manual speed=HIGH\r\n") != std::string::npos);
+  Serial.send("status\n"); step(10);
+  assert(Serial.output.find("IDLE | speed=HIGH\r\n") != std::string::npos);
   assert(pins[23] && !starts);
   // A malformed write never leaves unread bytes or arms the next dose.
   uint8_t b[8] = {scale_v2::Version, 'A', 1, 0, 1, 0, 0, 0};

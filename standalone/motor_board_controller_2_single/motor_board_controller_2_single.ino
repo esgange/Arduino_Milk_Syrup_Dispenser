@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <Wire.h>
 #include <EEPROM.h>
 #include <avr/wdt.h>
@@ -152,9 +153,9 @@ class Hardware {
   virtual void selectRail(bool high) = 0;
   virtual bool armScale(uint8_t scale, uint16_t dose, uint16_t targetX10) = 0;
   virtual void cancelScale(uint8_t scale, uint16_t dose) = 0;
-  // Save before starting or after stopping, never while a motor runs.
-  virtual bool restore(uint16_t& nextId) = 0;  // false requires reconciliation
-  virtual bool save(uint16_t nextId, bool interrupted) = 0;
+  // Persist only the next ID, never a running command or a fault.
+  virtual uint16_t restoreNextId() = 0;
+  virtual bool saveNextId(uint16_t nextId) = 0;
   virtual bool readScale(uint8_t scale, ScaleSample& sample) = 0;
 };
 class Controller {
@@ -162,8 +163,6 @@ class Controller {
   explicit Controller(Hardware& hardware, bool commissioned = kHardwareCommissioned)
       : hw_(hardware), commissioned_(commissioned) {}
   void begin();
-  // USB help/list bypass execute() but still end the manual startup window.
-  void cancelStartup();
   void tick(bool allowScaleIo = true);
   Error execute(const Command& command, bool modbus = false);
   uint16_t nextId() const { return nextId_; }
@@ -176,6 +175,9 @@ class Controller {
   Error fault() const { return fault_; }
   uint8_t channel() const { return channel_; }
   uint16_t weight() const { return weight_; }
+  bool speedHigh() const { return railHigh_; }
+  bool manualStartup() const { return startup_; }
+  bool hasWeight() const { return started_ && operation_ == Dispense && haveSample_; }
  private:
   Hardware& hw_;
   const bool commissioned_;
@@ -189,7 +191,8 @@ class Controller {
   uint16_t nextId_ = 1, lastModbusId_ = 0, dose_ = 0, sampleNo_ = 0;
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
-  bool runStarted_ = false, haveSample_ = false, scaleArmed_ = false, dirty_ = false;
+  bool runStarted_ = false, haveSample_ = false, scaleArmed_ = false;
+  void cancelStartup();
   void releaseScale();
   bool pollScale(bool& fresh);
   uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
@@ -251,50 +254,36 @@ bool parseCli(const char* line, Command& command);
 // ===== OperationJournal.h =====
 
 namespace mbc2 {
-// 512 rotating slots in Mega EEPROM. One commit before a start, then change
-// just its state byte when the output is off and completion is known.
+// Rotate the next transaction ID through 512 slots. Older firmware used the
+// first byte for pending/clean. Either committed value carries a usable ID.
+// A torn write cannot enable a motor because saveNextId verifies every byte.
 template <class Storage>
 class OperationJournal {
  public:
   explicit OperationJournal(Storage& memory) : memory_(memory) {}
-  bool restore(uint16_t& next) {
-    next = 1;
+  uint16_t restoreNextId() {
+    uint16_t next = 1;
     found_ = false;
-    bool clean = true, damaged = false;
     for (uint16_t slot = 0; slot < 512; ++slot) {
       uint8_t b[8];
-      bool erased = true;
-      for (uint8_t i = 0; i < 8; ++i) {
-        b[i] = memory_.read(slot * 8 + i);
-        if (b[i] != 0xFF) erased = false;
-      }
-      if (erased) continue;
+      b[0] = memory_.read(slot * 8);
+      if (b[0] != kCommitted && b[0] != 0xA5) continue;
+      for (uint8_t i = 1; i < 8; ++i) b[i] = memory_.read(slot * 8 + i);
       const uint16_t generation = scale_v2::get16(b + 2);
       if (b[1] != 0xD3 || generation % 512 != slot || !scale_v2::get16(b + 4) ||
-          crc16(b + 1, 5) != scale_v2::get16(b + 6)) {
-        damaged = true;
-        continue;
-      }
+          crc16(b + 1, 5) != scale_v2::get16(b + 6)) continue;
       if (!found_ || uint16_t(generation - generation_) < 0x8000) {
         generation_ = generation;
         next = scale_v2::get16(b + 4);
-        clean = b[0] == kClean;
         found_ = true;
       }
     }
-    storedNext_ = next;
-    repair_ = damaged;
-    return clean && !damaged;
+    return next;
   }
-  bool save(uint16_t next, bool pending) {
-    if (!pending && found_ && !repair_ && next == storedNext_) {
-      const int address = (generation_ % 512) * 8;
-      memory_.update(address, kClean);
-      return memory_.read(address) == kClean;
-    }
+  bool saveNextId(uint16_t next) {
     const uint16_t generation = found_ ? uint16_t(generation_ + 1) : 0;
     const int address = (generation % 512) * 8;
-    uint8_t b[8] = {uint8_t(pending ? 0xA5 : kClean), 0xD3};
+    uint8_t b[8] = {kCommitted, 0xD3};
     scale_v2::put16(b + 2, generation);
     scale_v2::put16(b + 4, next);
     scale_v2::put16(b + 6, crc16(b + 1, 5));
@@ -305,16 +294,14 @@ class OperationJournal {
     for (uint8_t i = 0; i < 8; ++i)
       if (memory_.read(address + i) != b[i]) return false;
     generation_ = generation;
-    storedNext_ = next;
     found_ = true;
-    repair_ = false;
     return true;
   }
  private:
-  static constexpr uint8_t kClean = 0x5A;
+  static constexpr uint8_t kCommitted = 0x5A;
   Storage& memory_;
-  uint16_t generation_ = 0, storedNext_ = 0;
-  bool found_ = false, repair_ = false;
+  uint16_t generation_ = 0;
+  bool found_ = false;
 };
 }  // namespace mbc2
 
@@ -344,8 +331,12 @@ class UsbConsole {
   uint16_t pendingResult_[11] = {};
   char output_[640] = {};
   size_t length_ = 0, sent_ = 0;
-  void status(const uint16_t regs[11], const char* kind, const char* command,
-              const char* acknowledgement, const char* prefix = "");
+  bool sync_ = false, pendingHigh_ = false, pendingWeight_ = false;
+  bool showManual_ = false, announcedHigh_ = false;
+  void append(const char* format, ...);
+  void manualNotice();
+  void operatorReply(const Command& command, const char* name, const char* prefix);
+  void machineReply(const char* name, const char* acknowledgement, const char* prefix);
 };
 }  // namespace mbc2
 
@@ -357,14 +348,17 @@ void Controller::begin() {
   phase_ = Phase::Idle;
   fault_ = None;
   healthy_ = qualified_ = false;
-  started_ = false;
-  // setup() has initialized the relay and all motor pins LOW.
+  started_ = runStarted_ = haveSample_ = scaleArmed_ = false;
+  channel_ = scale_ = 0;
+  operation_ = weight_ = 0;
+  elapsedMs_ = 0;
+  // setup() already set all outputs LOW. Every reset starts a new session.
+  // Only the next transaction ID survives. Never resume a command.
   railHigh_ = false;
-  dirty_ = !hw_.restore(nextId_);
+  nextId_ = hw_.restoreNextId();
   lastModbusId_ = 0;
-  startup_ = commissioned_ && !dirty_;
+  startup_ = commissioned_;
   checkInputs();
-  if (dirty_ && fault_ == None) latch(Interrupted);
 }
 
 void Controller::selectRail(bool high) {
@@ -388,10 +382,6 @@ void Controller::latch(Error error) {
     elapsedMs_ = phaseAt_ - startedAt_;
   }
   phase_ = Phase::Fault;
-  if (!dirty_) {
-    dirty_ = true;  // Do not keep writing on every tick of a persistent fault.
-    if (!hw_.save(nextId_, true) && fault_ == None) fault_ = Interrupted;
-  }
   if (fault_ == None) fault_ = error;  // Preserve the first fault.
 }
 
@@ -439,24 +429,17 @@ Error Controller::execute(const Command& c, bool modbus) {
   // must not briefly enable startup HIGH before it takes control.
   tick(false);  // A status request must never advance a pending output start.
   const Error invalid = validate(c);
-  if (startup_) {
-    // Hand HIGH straight to a timed HIGH run without pulsing the relay LOW.
-    if (invalid == None && (!modbus || c.seq == nextId_) &&
-        (c.opcode == Rinse || (c.opcode == Trigger && c.flags == 1)))
-      startup_ = false;
-    else
-      cancelStartup();
-  }
   if (invalid != None) return invalid;
+  // USB diagnostics and automatic Modbus polls are read-only.
   if (c.opcode == Status) return fault_;
   if (c.opcode == Clear) {
+    cancelStartup();
     if (busy()) return Busy;  // CLEAR is not a substitute for ABORT.
     if (!healthy_) return fault_;
     if (!qualified_) return NotReady;
     hw_.outputsOff();
     releaseScale();
-    if (dirty_ && !hw_.save(nextId_, false)) return Interrupted;
-    dirty_ = false;
+    if (fault_ == Interrupted && !hw_.saveNextId(nextId_)) return Interrupted;
     lastModbusId_ = 0;
     fault_ = None;
     phase_ = Phase::Idle;
@@ -472,6 +455,10 @@ Error Controller::execute(const Command& c, bool modbus) {
   if (!qualified_) return NotReady;
   if (modbus && c.seq != nextId_) return SequenceError;
 
+  // Keep manual HIGH through validation of a HIGH start. A failed write or
+  // new fault can still drop it immediately because no motor has started.
+  if (c.opcode != Rinse && !(c.opcode == Trigger && c.flags == 1))
+    cancelStartup();
   hw_.outputsOff();
   releaseScale();
   const uint32_t acceptedAt = hw_.nowMs();
@@ -480,9 +467,9 @@ Error Controller::execute(const Command& c, bool modbus) {
   lastModbusId_ = modbus ? dose_ : 0;
   // An interrupted write cannot leave a motor running. Recheck physical inputs
   // after committing the transaction and before any further action.
-  dirty_ = true;
-  if (!hw_.save(nextId_, true)) { latch(Interrupted); return fault_; }
+  if (!hw_.saveNextId(nextId_)) { latch(Interrupted); return fault_; }
   if (!checkInputs()) return fault_;
+  startup_ = false;  // A HIGH run takes over without pulsing the relay LOW.
   operation_ = c.opcode;
   channel_ = c.opcode == Rinse ? 23 : channelFromId(c.motorId);
   scale_ = c.opcode == Rinse ? 0 : (channel_ <= kSauceCount ? 2 : 1);
@@ -551,8 +538,6 @@ void Controller::finish() {
   phaseAt_ = hw_.nowMs();
   elapsedMs_ = phaseAt_ - startedAt_;
   phase_ = Phase::Idle;
-  if (hw_.save(nextId_, false)) dirty_ = false;
-  else latch(Interrupted);
 }
 
 void Controller::releaseScale() {
@@ -890,9 +875,9 @@ namespace mbc2 {
 // One shared guide for power-up/reset and the explicit USB help command.
 // This is queued text only; it never executes the example commands.
 static const char kHelpText[] =
-    "Motor Board Controller 2 - USB debug (115200 baud)\r\n"
-    "Motor speed is HIGH for manual use from 0.5 to 20 s after boot\r\n"
-    "or until the first command or fault.\r\n"
+    "Motor Board Controller 2 (115200 baud)\r\n"
+    "Manual speed is HIGH from 0.5 to 20 s after reset, then LOW.\r\n"
+    "A run, clear, abort or fault ends manual HIGH.\r\n"
     "help | list | status | clear | abort\r\n"
     "<motor> = Sauce1..15 or Milk1..7\r\n"
     "trigger <motor> <seconds> [speed] (LOW, speed=HIGH)\r\n"
@@ -952,24 +937,111 @@ static bool singleWord(const char* text, const char* word) {
   while (*text == ' ' || *text == '\t') ++text;
   return !*text;
 }
-void UsbConsole::status(const uint16_t r[11], const char* kind, const char* command,
-                        const char* acknowledgement, const char* prefix) {
-  snprintf(output_, sizeof(output_),
-           "%skind=%s cmd=%s ack=%s usb=2 rc=%u error=%u error_name=%s "
-           "status=%u phase=%u phase_name=%s channel=%u scale=%u "
-           "weight_x10=%u elapsed_x10=%u commissioned=%u\r\n",
-           prefix, kind, command, acknowledgement, r[0], r[1], errorName(r[1]),
-           r[2], r[7], phaseName(r[7]), r[8], r[6], r[4], r[5], r[10]);
-  length_ = strlen(output_);
-  sent_ = 0;
+// The operator console and the optional software interface share a single
+// bounded output buffer. Never wait on the UART while formatting a reply.
+void UsbConsole::append(const char* format, ...) {
+  va_list args;
+  va_start(args, format);
+  const size_t room = sizeof(output_) - length_;
+  const int n = vsnprintf(output_ + length_, room, format, args);
+  va_end(args);
+  if (n > 0) length_ += size_t(n) < room ? size_t(n) : room - 1;
 }
+
+void UsbConsole::machineReply(const char* name, const char* ack, const char* prefix) {
+  const uint16_t* r = pendingResult_;
+  append("%skind=reply cmd=%s ack=%s usb=2 %src=%u error=%u error_name=%s "
+         "status=%u phase=%u phase_name=%s channel=%u scale=%u "
+         "weight_x10=%u elapsed_x10=%u commissioned=%u\r\n",
+         prefix, name, ack, sync_ ? "prefix=@ " : "", r[0], r[1], errorName(r[1]),
+         r[2], r[7], phaseName(r[7]), r[8], r[6], r[4], r[5], r[10]);
+}
+
 void UsbConsole::begin() {
-  // Longest combination of status fields fits in 196 bytes, including CRLF.
   static_assert(sizeof(kHelpText) + 200 <= sizeof(output_), "USB help needs more space");
-  uint16_t regs[11];
-  controller_.result(controller_.fault(), 0, regs);
-  status(regs, "boot", "none", "state", kHelpText);
+  length_ = sent_ = 0;
+  showManual_ = controller_.manualStartup();
+  announcedHigh_ = false;
+  append("%s", kHelpText);
+  if (controller_.fault() != None)
+    append("Boot | FAULT %s | Manual HIGH blocked\r\n", errorName(controller_.fault()));
+  else if (!showManual_)
+    append("Boot | IDLE | Motor commands locked\r\n");
+  else
+    append("Boot | IDLE\r\n");
 }
+
+void UsbConsole::manualNotice() {
+  // Two transitions at most, no periodic log. Report the selected speed,
+  // not a physical contact measurement. Machine clients get replies only.
+  if (!showManual_ || receiving_ || hasOutput()) return;
+  if (!controller_.manualStartup()) showManual_ = false;
+  const bool high = controller_.speedHigh();
+  if (controller_.busy() || (high == announcedHigh_ && controller_.fault() == None)) return;
+  length_ = sent_ = 0;
+  if (controller_.fault() != None)
+    append("FAULT %s | Manual HIGH blocked\r\n", errorName(controller_.fault()));
+  else
+    append("Manual speed=%s\r\n", high ? "HIGH" : "LOW");
+  announcedHigh_ = high;
+}
+
+void UsbConsole::operatorReply(const Command& c, const char* name, const char* prefix) {
+  const uint16_t* r = pendingResult_;
+  const Error error = static_cast<Error>(r[1]);
+  const Phase phase = static_cast<Phase>(r[7]);
+  if (*prefix) {
+    append("%s", prefix);
+    return;
+  }
+  if (error == BadArgs && !strcmp(name, "invalid")) {
+    append("Invalid command. Type help.\r\n");
+    return;
+  }
+  if (c.opcode != Status && c.opcode != Abort && error != None) {
+    append("%s rejected | %s\r\n", name, errorName(error));
+    return;
+  }
+  if (c.opcode == Clear) {
+    append("Cleared | IDLE\r\n");
+    return;
+  }
+
+  const bool start = c.opcode != Status && c.opcode != Abort;
+  if (start) append("%s accepted", name);
+  else if (error != None) append("FAULT %s", errorName(error));
+  else {
+    const char* state = "STARTING";
+    switch (phase) {
+      case Phase::Idle: state = "IDLE"; break;
+      case Phase::Taring: state = "TARING"; break;
+      case Phase::Running: state = "RUNNING"; break;
+      case Phase::Finishing: state = "FINISHING"; break;
+      case Phase::DeadTime: case Phase::RelaySettle: state = "WAITING"; break;
+      case Phase::Fault: state = "FAULT"; break;
+    }
+    append("%s | speed=%s", state, pendingHigh_ ? "HIGH" : "LOW");
+    if (!r[10]) append(" | locked");
+  }
+  if (r[8] && c.opcode != Rinse) {
+    append(phase == Phase::Idle ? " | last=" : " | motor=");
+    if (r[8] == 23) append("Rinser");
+    else if (r[8] <= kSauceCount) append("Sauce%u", r[8]);
+    else append("Milk%u", unsigned(r[8] - kSauceCount));
+  }
+  // The controller stores tenths. Render fixed-point decimals without AVR float printf.
+  if (c.opcode == Dispense)
+    append(" | target=%u.%u g | timeout=%u s", c.targetX10 / 10U, c.targetX10 % 10U, c.timeoutS);
+  else if (start) {
+    append(" | duration=%u.%u s", c.durationX10 / 10U, c.durationX10 % 10U);
+    if (c.opcode == Trigger) append(" | speed=%s", c.flags ? "HIGH" : "LOW");
+  } else if (r[8]) {
+    if (pendingWeight_) append(" | weight=%u.%u g", r[4] / 10U, r[4] % 10U);
+    append(" | elapsed=%u.%u s", r[5] / 10U, r[5] % 10U);
+  }
+  append("\r\n");
+}
+
 void UsbConsole::expireLine() {
   if (receiving_ && controller_.nowMs() - lineStarted_ >= kUsbLineDeadlineMs)
     line_.feed('\0');  // Discard through the next terminator, including any suffix.
@@ -981,6 +1053,7 @@ void UsbConsole::feed(char byte) {
     receiving_ = true;
     lineStarted_ = controller_.nowMs();
   }
+  if (byte == '\x18') sync_ = true;  // CAN invalidates even a partial line.
   if (line_.feed(byte)) {
     receiving_ = false;
     lineReady_ = true;
@@ -988,19 +1061,25 @@ void UsbConsole::feed(char byte) {
 }
 void UsbConsole::service() {
   expireLine();
-  if (!lineReady_) return;
+  if (!lineReady_) { manualNotice(); return; }
+  const char* line = line_.line();
+  const bool machine = sync_ || line[0] == '@';
+  if (line[0] == '@') ++line;
   Command command;
-  const bool parsed = !line_.invalid() && parseCli(line_.line(), command);
-  const bool help = !line_.invalid() && singleWord(line_.line(), "help");
-  const bool list = !line_.invalid() && singleWord(line_.line(), "list");
+  const bool parsed = !line_.invalid() && parseCli(line, command);
+  const bool help = !line_.invalid() && singleWord(line, "help");
+  const bool list = !line_.invalid() && singleWord(line, "list");
   // Never wait for TX before ABORT, nor defer a conflicting start until idle.
   if (!executed_) {
-    if (help || list) controller_.cancelStartup();
     const Error error = help || list ? None : parsed ? controller_.execute(command) : BadArgs;
     controller_.result(error, 0, pendingResult_);
+    pendingHigh_ = controller_.speedHigh();
+    pendingWeight_ = controller_.hasWeight();
+    if (machine || !controller_.manualStartup()) showManual_ = false;
     executed_ = true;
   }
   if (hasOutput()) return;
+  length_ = sent_ = 0;
   {
     const char* prefix = "";
     if (help) {
@@ -1018,11 +1097,13 @@ void UsbConsole::service() {
     const bool state = parsed && (command.opcode == Status || command.opcode == Abort);
     const char* ack = state ? "state" :
                       error != None ? "rejected" : start ? "accepted" : "ok";
-    status(pendingResult_, "reply", help ? "help" : list ? "list" :
-           parsed ? commandName(command.opcode) : "invalid", ack, prefix);
+    const char* name = help ? "help" : list ? "list" :
+                       parsed ? commandName(command.opcode) : "invalid";
+    if (machine) machineReply(name, ack, prefix);
+    else operatorReply(command, name, prefix);
   }
   line_.reset();
-  lineReady_ = executed_ = false;
+  lineReady_ = executed_ = sync_ = false;
 }
 }  // namespace mbc2
 
@@ -1036,18 +1117,14 @@ void UsbConsole::service() {
 
 using namespace mbc2;
 
-// Some bootloaders clear MCUSR. A zero value means unknown, never proof of
-// a clean shutdown. The operation marker is independent of these reset flags.
+// Disable any inherited watchdog before C++ initialization. RESET and
+// power restoration both start idle, regardless of bootloader reset flags.
 #ifdef __AVR__
-uint8_t resetFlags __attribute__((section(".noinit")));
-void captureReset() __attribute__((naked, used, section(".init3")));
-void captureReset() {
-  resetFlags = MCUSR;
+void disableEarlyWatchdog() __attribute__((naked, used, section(".init3")));
+void disableEarlyWatchdog() {
   MCUSR = 0;
   wdt_disable();
 }
-#else
-uint8_t resetFlags = 0;  // Host simulator
 #endif
 
 mbc2::OperationJournal<EEPROMClass> journal(EEPROM);
@@ -1071,12 +1148,8 @@ class MegaHardware : public Hardware {
   void selectRail(bool high) override {
     digitalWrite(kRelayPin, high == kHighRailRelayLevel ? HIGH : LOW);
   }
-  bool restore(uint16_t& next) override {
-    return journal.restore(next) && !(resetFlags & _BV(WDRF));
-  }
-  bool save(uint16_t next, bool interrupted) override {
-    return journal.save(next, interrupted);
-  }
+  uint16_t restoreNextId() override { return journal.restoreNextId(); }
+  bool saveNextId(uint16_t next) override { return journal.saveNextId(next); }
   bool sendScale(uint8_t scale, uint8_t action, uint16_t dose, uint16_t target) {
     if (scale < 1 || scale > 2) return false;
     uint8_t bytes[scale_v2::CommandSize] = {scale_v2::Version, action};
@@ -1182,8 +1255,6 @@ void setup() {
   Wire.setClock(100000);  // Standard-mode for the external CN2/CN3 cable bus.
   Wire.setWireTimeout(5000, true);
   controller.begin();
-  Serial.print(F("MCUSR="));
-  Serial.println(resetFlags);
   usb.begin();
   wdt_enable(WDTO_500MS);
 }

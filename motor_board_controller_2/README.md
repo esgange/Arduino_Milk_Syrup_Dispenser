@@ -59,13 +59,17 @@ no onward connection for RINSBUTTON.
 | 500 ms through just before 20 s | HIGH for manual operation |
 | 20 s onward | LOW while idle |
 
-All 23 Mega load outputs stay off throughout this window. The first parsed
-USB command (including `help`, `list` or `status`) or Modbus command delivered
-to this controller ends the window, even if rejected as not ready. Boot help,
-incomplete lines, bad CRCs and other slave addresses do not count. A fault
-also ends the window. A locked build never enters it. Only a clean reset can open
-a new window, including a reset caused by opening USB. Idle time, `clear`
-and timer rollover cannot reopen it.
+The reset button, a power drop that resets the Mega, a watchdog reset and
+a reset on opening USB all start the same way. The Mega switches all 23
+load outputs off, forgets the previous operation and clears all past faults.
+It keeps the next transaction ID to reject duplicate starts. The previous
+operation never resumes. A new leak or motor fault input immediately
+latches a new fault, even at boot.
+
+`help`, `list`, `status` and Modbus status polls leave the timer alone.
+Invalid or rejected starts do too. An accepted start, `clear`, `abort` or
+a new fault ends the window. Only another reset opens it again. A build
+with motor commands locked never selects HIGH.
 
 An accepted command takes over speed selection. A HIGH trigger or rinse can
 keep HIGH without an extra relay cycle. A dispense returns to LOW for tare.
@@ -83,7 +87,7 @@ and independent shutdown with the actual wiring before powered tests.
 
 - All motor/rinser output latches are set LOW before their pin direction is enabled. D23 starts LOW, then follows the startup window above. External enable pull-downs and interlocks are still required during bootloader and reset intervals.
 - All starts require healthy inputs for 500 ms. Any sampled leak or motor fault stops every commanded load and latches the first fault. There is no old 0.5–3 second running-fault debounce; nuisance trips must be investigated, not bypassed.
-- Faults stop dispensing, triggering, rinsing, and pending starts. Even from idle, `abort` turns off the outputs and latches `Aborted` (status 6, error 8). A prior fault keeps priority. New starts remain blocked until `clear` succeeds. Clearing requires no active operation and 500 ms of continuously healthy fault inputs. It never restarts a motor.
+- Faults stop dispensing, triggering, rinsing, and pending starts. Even from idle, `abort` turns off the outputs and latches `Aborted` (status 6, error 8). A prior fault keeps priority. New starts remain blocked until `clear` succeeds or the board resets. Clearing requires no active operation and 500 ms of continuously healthy fault inputs. It never restarts a motor.
 - At startup of an operation the controller holds the motor OFF for 100 ms, selects the supply and waits 50 ms for the relay before starting the motor. The HIGH to LOW transition during dispensing uses a longer rest as described below. These bench timings still need physical verification.
 - `kHighRailRelayLevel = true` retains the old assumption that D23 HIGH selects raw 24 V. Confirm contact polarity on the physical relay before enabling outputs; change this setting if needed. LOW is the existing LM2596 rail, intended approximately 7.5–12 V, with no hardware adjustment made here.
 - Trigger defaults to LOW. `speed` selects HIGH. Rinse selects HIGH. A trigger or rinse that has not started within 1 s of acceptance latches Timeout (5), even during serial traffic. The requested 0.1–600.0 s duration counts actual output-on time after relay settling.
@@ -97,9 +101,9 @@ and independent shutdown with the actual wiring before powered tests.
 
 ## Commands and compatibility
 
-Local USB serial: **115200 baud**. Startup prints the available reset flags, then the same command guide as `help`,
-followed by a `kind=boot` status line. This is USB debug output only; it does not
-execute commands or write text to the Modbus UART. Commands end in CR or LF:
+Use **115200 baud** and end each line with CR or LF. Startup prints the
+same command guide as `help`, followed by `Boot | IDLE` or a named fault.
+The guide goes only to the USB console.
 
 ```text
 help
@@ -115,9 +119,20 @@ dispense Milk1 120.0 50.0 50.0 45
 
 Names are case-insensitive; `m1` / `s1` aliases work. Numeric motor selectors in the **local CLI are Mega pin numbers**, preserving legacy behavior: `trigger 25 1` means Sauce12. On the reference master's `d.*` interface, numeric selectors are **Modbus motor IDs** instead. Use names to avoid ambiguity.
 
-Numeric input is strict: at most one decimal place for weights, percentages, durations; integer dispense timeout. Negative, exponent, NaN, trailing-junk, overlong, and control-character commands are rejected. Send one command and wait for its response; this is not a pipelined console. USB responses retain numeric `rc`, `error`, `status`, `phase`, `channel`, `scale`, `weight_x10`, `elapsed_x10`, and `commissioned`, and add `usb=2`, `kind=boot|reply`, `cmd`, `ack`, `error_name`, and `phase_name`. Help/list end with a labelled reply. An unsent reply cannot be overwritten by the next command; a received abort executes before waiting for that reply to drain.
+Weights, percentages and durations accept one decimal place. The dispense
+timeout takes whole seconds. Send one line and wait for its reply.
+Overlong lines, control characters and malformed numbers are rejected.
+A received `abort` still executes while the previous reply drains.
 
-`ack=accepted` means a start was accepted, not completed. Poll `status` for idle/completion or a latched fault; there is no continuous log or unsolicited completion/fault output. A boot/reset is not completion. Weight is the last recorded value, not a fresh idle reading. The Python console serializes polling and commands, never retries a start, and ends an uncertain session instead of automatically reconnecting. See the [USB guide](USB_TESTING.md) for acknowledgement examples, Ctrl-C behavior, and limits when other controllers are present.
+Serial Monitor displays short replies such as `rinse accepted | duration=1.0 s`.
+Poll `status` to check progress, completion or a latched fault. An accepted
+command or a reset alone cannot confirm delivery. Weight is the most recent
+sample from the dose. The Mega never polls an idle scale for this display.
+
+For scripts, prefix each command with `@` to get the structured USB v2
+reply, for example `@status`. The [Python console](../tools/dispenser_usb.py)
+detects the format automatically. See the [USB guide](USB_TESTING.md) for
+examples, reset detection and command ordering.
 
 ### Modbus RTU
 
@@ -152,7 +167,7 @@ Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 
 Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, 9=HardwareLocked, 10=NotReady, 11=SequenceError, 12=LinkFault, 13=Interrupted.
 
-Starting with `0x0202`, ABORT immediately returns the resulting fault on both USB and Modbus. Normally the result is 1, error 8, system status 6 and phase 6. USB uses `ack=state` to confirm the stop. A previously latched fault retains its own error and status. Firmware `0x0201` returned result 0 and error 0 for the stop itself.
+Starting with `0x0202`, ABORT immediately returns the resulting fault on both USB and Modbus. Normally the result is 1, error 8, system status 6 and phase 6. Structured USB replies use `ack=state` to confirm the stop. A previously latched fault retains its own error and status. Firmware `0x0201` returned result 0 and error 0 for the stop itself.
 
 Read STATUS, check version 0x0300 and IDLE, then submit exactly one start
 with the value from 0x010B as its sequence. The controller advances the ID

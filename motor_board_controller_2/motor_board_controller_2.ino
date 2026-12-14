@@ -15,18 +15,14 @@
 
 using namespace mbc2;
 
-// Some bootloaders clear MCUSR. A zero value means unknown, never proof of
-// a clean shutdown. The operation marker is independent of these reset flags.
+// Disable any inherited watchdog before C++ initialization. RESET and
+// power restoration both start idle, regardless of bootloader reset flags.
 #ifdef __AVR__
-uint8_t resetFlags __attribute__((section(".noinit")));
-void captureReset() __attribute__((naked, used, section(".init3")));
-void captureReset() {
-  resetFlags = MCUSR;
+void disableEarlyWatchdog() __attribute__((naked, used, section(".init3")));
+void disableEarlyWatchdog() {
   MCUSR = 0;
   wdt_disable();
 }
-#else
-uint8_t resetFlags = 0;  // Host simulator
 #endif
 
 mbc2::OperationJournal<EEPROMClass> journal(EEPROM);
@@ -50,12 +46,8 @@ class MegaHardware : public Hardware {
   void selectRail(bool high) override {
     digitalWrite(kRelayPin, high == kHighRailRelayLevel ? HIGH : LOW);
   }
-  bool restore(uint16_t& next) override {
-    return journal.restore(next) && !(resetFlags & _BV(WDRF));
-  }
-  bool save(uint16_t next, bool interrupted) override {
-    return journal.save(next, interrupted);
-  }
+  uint16_t restoreNextId() override { return journal.restoreNextId(); }
+  bool saveNextId(uint16_t next) override { return journal.saveNextId(next); }
   bool sendScale(uint8_t scale, uint8_t action, uint16_t dose, uint16_t target) {
     if (scale < 1 || scale > 2) return false;
     uint8_t bytes[scale_v2::CommandSize] = {scale_v2::Version, action};
@@ -161,8 +153,6 @@ void setup() {
   Wire.setClock(100000);  // Standard-mode for the external CN2/CN3 cable bus.
   Wire.setWireTimeout(5000, true);
   controller.begin();
-  Serial.print(F("MCUSR="));
-  Serial.println(resetFlags);
   usb.begin();
   wdt_enable(WDTO_500MS);
 }

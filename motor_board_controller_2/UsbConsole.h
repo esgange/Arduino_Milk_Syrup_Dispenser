@@ -25,7 +25,11 @@ class UsbConsole {
   uint16_t pendingResult_[11] = {};
   char output_[640] = {};
   size_t length_ = 0, sent_ = 0;
-  void status(const uint16_t regs[11], const char* kind, const char* command,
-              const char* acknowledgement, const char* prefix = "");
+  bool sync_ = false, pendingHigh_ = false, pendingWeight_ = false;
+  bool showManual_ = false, announcedHigh_ = false;
+  void append(const char* format, ...);
+  void manualNotice();
+  void operatorReply(const Command& command, const char* name, const char* prefix);
+  void machineReply(const char* name, const char* acknowledgement, const char* prefix);
 };
 }  // namespace mbc2

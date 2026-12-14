@@ -11,7 +11,7 @@ Nano Every firmware that drives both slaves on one RS-485 bus and provides a USB
 - Cleaner: slave ID 2 (see steam wand README)
 
 ## Behavior
-- The master requests status before each dispenser start. It uses register 0x010B as the sequence and checks the accepted ID at 0x010C on each poll. The boot status probe ends manual startup HIGH on the Mega.
+- The master requests status before each dispenser start. It uses register 0x010B as the sequence and checks the accepted ID at 0x010C on each poll. The updated Mega keeps manual startup HIGH active during status probes. A reset clears 0x010C, so an interrupted run cannot be confirmed from idle alone.
 - A lost or inconsistent dispenser reply leaves the outcome unknown. The master blocks new dispenser starts in that session until a successful `d.clear`. Inspect delivery first. It never treats another active command as confirmation and never resends a start. The cleaner protocol remains unchanged.
 - Submit one newline-terminated USB command at a time. An incomplete line expires after two seconds.
 - `abort` requests can be issued while an op is pending.
