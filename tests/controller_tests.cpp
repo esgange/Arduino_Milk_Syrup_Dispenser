@@ -1112,10 +1112,28 @@ static void testFreshSamples() {
   Rig unexpected; assert(unexpected.c.execute(dispense()) == None);
   unexpected.advance(3200); unexpected.hw.sample.weightX10 = 3;
   unexpected.advance(50); assert(unexpected.c.fault() == ScaleFault && !unexpected.hw.starts);
-  for (uint8_t bad : {scale_v2::Over, scale_v2::Under, scale_v2::Failure}) {
+  // Installed v2 Nanos keep Under set even after the weight turns positive.
+  Rig legacy;
+  legacy.hw.sample.flags |= scale_v2::Under;
+  startDispense(legacy);
+  assert(legacy.c.hasWeight() && legacy.c.weight() == 0);
+  legacy.hw.sample.weightX10 = 123; legacy.advance(50);
+  assert(legacy.hw.active && legacy.c.weight() == 123);
+  legacy.hw.sample.weightX10 = 500; legacy.advance(50);
+  assert(!legacy.hw.active && legacy.c.phase() == Phase::DeadTime);
+  legacy.hw.sample.flags |= scale_v2::Hit; legacy.advance(50);
+  assert(!legacy.hw.active && legacy.c.phase() == Phase::Finishing);
+  legacy.advance(500); assert(!legacy.c.busy() && legacy.c.fault() == None);
+  for (uint8_t bad : {scale_v2::Over, scale_v2::Failure,
+                      uint8_t(scale_v2::Under | scale_v2::Over),
+                      uint8_t(scale_v2::Under | scale_v2::Failure), uint8_t(0x80)}) {
     Rig r; startDispense(r); r.hw.sample.flags |= bad; r.advance(50);
     assert(!r.hw.active && r.c.fault() == ScaleFault);
   }
+  Rig unhealthy; startDispense(unhealthy);
+  unhealthy.hw.sample.flags = scale_v2::Ready | scale_v2::Under;
+  unhealthy.advance(50);
+  assert(!unhealthy.hw.active && unhealthy.c.fault() == ScaleFault);
 }
 static void testTransactions() {
   Rig r; uint8_t out[31];

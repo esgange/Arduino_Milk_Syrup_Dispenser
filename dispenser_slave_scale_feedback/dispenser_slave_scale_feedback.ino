@@ -259,54 +259,16 @@ void display_showHI() {
   interrupts();
 }
 
-void display_formatFromValue(float av) {
+void display_showWeight(uint16_t digits, bool decimal) {
+  const uint8_t first = digits / 100;
+  const uint8_t middle = (digits / 10) % 10;
+  const uint8_t last = digits % 10;
   noInterrupts();
-
-  if (av >= 100.0f) {
-    long iv = (long)(av + 0.5f);
-
-    if (iv > 999) {
-      iv = 999;
-    }
-
-    uint8_t d0 = (iv / 100) % 10;
-    uint8_t d1 = (iv / 10) % 10;
-    uint8_t d2 = iv % 10;
-
-    g_glyph[0] = DIGIT_GLYPH[d0];
-    g_glyph[1] = DIGIT_GLYPH[d1];
-    g_glyph[2] = DIGIT_GLYPH[d2];
-
-    g_dp[0] = g_dp[1] = g_dp[2] = false;
-  } else {
-    long scaled = (long)(av * 10.0f + 0.5f);
-
-    if (scaled >= 1000) {
-      long iv = 100;
-      uint8_t d0 = (iv / 100) % 10;
-      uint8_t d1 = (iv / 10) % 10;
-      uint8_t d2 = iv % 10;
-
-      g_glyph[0] = DIGIT_GLYPH[d0];
-      g_glyph[1] = DIGIT_GLYPH[d1];
-      g_glyph[2] = DIGIT_GLYPH[d2];
-
-      g_dp[0] = g_dp[1] = g_dp[2] = false;
-    } else {
-      uint8_t d2 = scaled % 10;
-      uint8_t d1 = (scaled / 10) % 10;
-      uint8_t d0 = (scaled / 100) % 10;
-
-      g_glyph[0] = (d0 == 0) ? GLYPH_BLANK : DIGIT_GLYPH[d0];
-      g_glyph[1] = DIGIT_GLYPH[d1];
-      g_glyph[2] = DIGIT_GLYPH[d2];
-
-      g_dp[0] = false;
-      g_dp[1] = true;
-      g_dp[2] = false;
-    }
-  }
-
+  g_glyph[0] = first ? DIGIT_GLYPH[first] : GLYPH_BLANK;
+  g_glyph[1] = DIGIT_GLYPH[middle];
+  g_glyph[2] = DIGIT_GLYPH[last];
+  g_dp[0] = g_dp[2] = false;
+  g_dp[1] = decimal;
   interrupts();
 }
 
@@ -491,7 +453,7 @@ void finishJob() {
 void updateWeight(float grams) {
   if (!isfinite(grams)) { failSensor(); return; }
   const bool over = grams > 999.0f;
-  const bool under = grams < -0.2f;  // Same near-zero tolerance as the Mega.
+  // Use the same clamped average for the display, the target and I2C.
   if (grams < 0) grams = 0;
   if (over) grams = 999.0f;
   g_weight_x10 = uint16_t(grams * 10.0f + 0.5f);
@@ -499,7 +461,6 @@ void updateWeight(float grams) {
   if (g_dose) {
     g_flags |= scale_v2::Valid;
     if (over) g_flags |= scale_v2::Over;
-    if (under) g_flags |= scale_v2::Under;
     if (g_weight_x10 >= g_targetX10) {
       g_flags |= scale_v2::Hit;
       setRedLED(true);
@@ -509,7 +470,12 @@ void updateWeight(float grams) {
   g_overflowDisplay = over;
   if (g_mode == MODE_READING) {
     if (over) display_showHI();
-    else display_formatFromValue(grams);
+    else {
+      // The display can fit tenths through 99.9 g. Round larger values
+      // directly from the average to avoid rounding the same reading twice.
+      const bool decimal = g_weight_x10 < 1000;
+      display_showWeight(decimal ? g_weight_x10 : uint16_t(grams + 0.5f), decimal);
+    }
     if (fabsf(grams - g_lastSignificant) >= MAJOR_CHANGE_G) {
       g_lastSignificant = grams;
       g_lastChangeMs = millis();

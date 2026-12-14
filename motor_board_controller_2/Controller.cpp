@@ -356,7 +356,9 @@ bool Controller::pollScale(bool& fresh) {
   tareAcknowledged_ = true;
   lastPoll_ = hw_.nowMs();
   if (sample.flags == 0 && phase_ == Phase::Taring && !haveSample_) return true;
-  if ((sample.flags & ~scale_v2::Hit) != scale_v2::Valid)
+  // Older v2 Nanos already clamp negative weights to zero, but keep Under
+  // set for the entire dose. Later positive weights and Hit are still valid.
+  if ((sample.flags & ~(scale_v2::Hit | scale_v2::Under)) != scale_v2::Valid)
     return failScale(ScaleIssue::Measurement);
   const uint16_t delta = sample.number - sampleNo_;
   if (haveSample_ && delta == 0) {

@@ -46,7 +46,8 @@ is no additional cup capacity setting or per-recipe timeout.
 | Condition | Response |
 | --- | --- |
 | Tare pending | Outputs stay off. As soon as the selected Nano finishes tare, the Mega checks for three fresh, healthy near-zero samples from the current dose. An unfinished tare faults at 5 s or at the command timeout if earlier. |
-| Lost or invalid feedback | A bad frame, wrong dose ID, unhealthy sensor, out-of-range measurement or frozen counter causes ScaleFault. A new measurement is required for both the initial start and LOW restart. A stable weight is valid when the sample counter advances. |
+| Negative weight | A fresh negative average counts as 0.0 g, including after tare. A sustained negative reading can keep a dispense running until the command timeout. |
+| Lost or invalid feedback | A bad frame, wrong dose ID, unhealthy sensor, weight over 999 g or frozen counter causes ScaleFault. A new measurement is required for both the initial start and LOW restart. A stable weight is valid when the sample counter advances. |
 | HIGH to LOW | The motor stays off for 500 ms before switching the relay, then at least 50 ms for the relay to settle. Reaching cutoff during the rest prevents restart. |
 | Scale button during a dose | Local tare and calibration are locked until cancellation or 1 s without polls. The [scale protocol](../dispenser_slave_scale_feedback/README.md) reports sensor faults and preserves the target hit across reads. |
 | Late or incomplete commands | A pending trigger or rinse expires at 1 s. An incomplete USB line expires at 2 s and is discarded through its delimiter. A saturated Mega receive ring or 50 ms RS-485 transmit stall latches LinkFault. |

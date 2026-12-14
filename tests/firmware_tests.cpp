@@ -65,6 +65,36 @@ void clear() {
 void checkStopped() {
   assert(!pins[31] && controller.fault() == ScaleFault);
 }
+void checkReading(uint16_t tenths, const char* digits, bool decimal) {
+  assert(nano::g_displayEnabled && nano::g_weight_x10 == tenths);
+  assert(controller.hasWeight() && controller.weight() == tenths);
+  for (int i = 0; i < 3; ++i) {
+    const byte glyph = digits[i] == ' ' ? nano::GLYPH_BLANK : nano::DIGIT_GLYPH[digits[i] - '0'];
+    assert(nano::g_glyph[i] == glyph && nano::g_dp[i] == (decimal && i == 1));
+  }
+}
+void testDisplayAndDispense() {
+  Serial.send("dispense Sauce4 100.5 0 50 15\n"); step(270);
+  assert(nano::g_job == nano::Reading && nano::g_dose && !nano::g_sample);
+  nano::grams = -10; step(1000);  // Fresh zeroes after tare allow the motor to start.
+  assert(pins[5] && nano::g_flags == scale_v2::Valid);
+  checkReading(0, " 00", true);
+  // Feed individual filtered measurements and let the Mega read each over Wire.
+  nano::updateWeight(12.3f); step(50, false, false);
+  checkReading(123, "123", true);
+  nano::updateWeight(-0.3f); step(50, false, false);
+  assert(pins[5] && nano::g_flags == scale_v2::Valid);
+  checkReading(0, " 00", true);
+  nano::updateWeight(100.4f); step(50, false, false);
+  assert(pins[5] && nano::g_flags == scale_v2::Valid);
+  checkReading(1004, "100", false);
+  nano::updateWeight(100.5f); step(50, false, false);
+  checkReading(1005, "101", false);
+  assert(!pins[5] && (nano::g_flags & scale_v2::Hit) && controller.phase() == Phase::Finishing);
+  step(800);  // A subsequent negative average cannot undo the hit or restart.
+  assert(!pins[5] && !controller.busy() && controller.fault() == None);
+  clear();
+}
 int main() {
   now = UINT32_MAX - 1000;
   // The previous firmware left this pending record after an abort.
@@ -121,7 +151,7 @@ int main() {
   const unsigned stopped = starts;
   step(700, false, false); assert(stopped == starts); checkStopped(); clear();
   start(999); step(3600); nano::grams = 1100; step(200); checkStopped(); clear();
-  start(); step(3600); nano::grams = -10; step(200); checkStopped(); clear();
+  testDisplayAndDispense();
   start(); Wire.corrupt = true; step(100); checkStopped(); Wire.corrupt = false; clear();
   start(); Wire.legacy = true; step(100); checkStopped(); Wire.legacy = false; clear();
   nano::enterCal();
@@ -177,6 +207,9 @@ int main() {
   const unsigned sauceReads = Wire.reads[1], sauceWrites = Wire.writes[1];
   Serial.send("dispense milk1 100 90 98 20\n"); step(1000);
   assert(pins[33] && nano::g_dose && Wire.writes[0] == 1);
+  nano::grams = 10; step(200);  // The reversed calibration above makes this −10 g.
+  assert(pins[33] && nano::g_flags == scale_v2::Valid);
+  checkReading(0, " 00", true);
   assert(Wire.reads[1] == sauceReads && Wire.writes[1] == sauceWrites);
   Serial.send("abort\n"); step(50); clear();
   Wire.address = 0x2B;

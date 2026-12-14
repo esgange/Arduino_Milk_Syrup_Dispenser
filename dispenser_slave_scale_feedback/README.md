@@ -46,12 +46,23 @@ The local button is ignored during an active dose, including while taring.
 A request during calibration or another job is refused. The scale releases
 the dose after cancellation or 1 s without polls.
 
-Flags are 1 ready, 2 healthy, 4 target hit, 8 over 999 g, 16 below −0.2 g
-and 32 sensor failure. Zero indicates no valid measurement. A normal reply
-needs both ready and healthy. The sample counter advances on every new
-six-conversion average. Hit and range flags persist for the dose. Reading
-does not clear them. The red LED stays on after a hit until the next tare.
-The displayed weight clips to 0–999 g while the flags preserve range errors.
+Flags are 1 ready, 2 healthy, 4 target hit, 8 over 999 g and 32 sensor
+failure. Zero flags indicate no valid measurement. A normal reply needs
+both ready and healthy. The sample counter advances on every new
+six-conversion average. The hit and overload flags persist for the dose.
+The red LED stays on after a hit until the next tare.
+
+The display, target check and I²C reply use the same filtered weight.
+Each finite negative average becomes a fresh 0.0 g reading, including
+during the zero check after tare. The next positive reading counts normally.
+The display shows tenths through 99.9 g and rounds larger readings to whole
+grams. For example, the display shows 100 at 100.4 g. Dispensing still uses
+100.4 g and waits for 100.5 g if that is the cutoff.
+
+Earlier v2 Nanos also send zero for negative weights but retain flag 16
+after a reading below −0.2 g. The updated Mega ignores that flag for the
+entire dose and uses each reported weight. Updating the Mega alone supports
+both of those installed v2 scales.
 
 ## Notes
 - `kScaleDebugLog = false` suppresses the five status lines per second and the

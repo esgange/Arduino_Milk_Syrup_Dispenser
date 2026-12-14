@@ -252,9 +252,16 @@ on completion polls. Never resend an uncertain start with a new ID. The
 ### Scale protocol
 
 Use the [current scale sketch and message format](../dispenser_slave_scale_feedback/README.md).
-The Mega refuses an old scale, a mismatched request, invalid CRC, sensor
-failure or an out-of-range reading. A responding scale must continue to
-produce distinct measurements. Repeated weights are allowed.
+The Mega refuses the legacy three-byte protocol, a mismatched request,
+invalid CRC, sensor failure or weight over 999 g. A responding scale must
+continue to produce distinct measurements. Repeated weights are allowed.
+
+Sauce and Milk report negative averages as 0.0 g, matching the display.
+The Mega ignores the retained negative-weight flag from earlier v2 scales
+and uses each fresh reading, including subsequent positive weights.
+Slowdown and cutoff keep 0.1 g precision even when the three-digit
+display rounds to whole grams. If the weight stays at zero, the command
+timeout still applies.
 
 ## Build and tests
 
