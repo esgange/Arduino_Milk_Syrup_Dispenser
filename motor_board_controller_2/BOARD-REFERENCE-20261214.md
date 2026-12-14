@@ -1,5 +1,38 @@
 # Mega serial reference · 14 December 2026
 
+## Reset and manual speed update
+
+On 14 December 2026 at 13:16 Dubai time, the Mega 2560 received the modular
+sketch from [`90bd9f5`](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/commit/90bd9f5db2dc09dda84262c9c6fcad4af3667899).
+The operator confirmed USB power only, manual buttons released and automatic
+commands stopped. The scales were unchanged.
+
+- The host tests passed. The bootloader reported signature `0x1e9801`.
+  Read-only flash and EEPROM captures passed Intel HEX validation. The
+  previous application bytes matched the earlier `2ec8d22` upload.
+- Arduino CLI wrote and verified 20,456 application bytes. The uploaded
+  HEX SHA-256 was
+  `bf1c2161bb635da59f8e953b0d846ee6b1e1d3b72b0d9833d19b9a805c263b72`.
+  The local folder `.tools/backups/mega-before-upload-20261214-fIHLRa/`
+  holds the captures, firmware image, checksums and logs.
+
+After a USB reset the board printed the command guide at 115200 baud.
+Two `status` requests checked the selected speed during and after startup.
+No `clear`, motor, dispense or rinse command was sent.
+
+```text
+Boot | IDLE
+Manual speed=HIGH
+IDLE | speed=HIGH
+Manual speed=LOW
+IDLE | speed=LOW
+```
+
+The host received the HIGH and LOW notices 19.58 seconds apart. The first
+status request left HIGH active. This check observed firmware reports only.
+The reset button, relay contacts, motor voltage and powered operation were
+not tested.
+
 ## Mega 0x0300 upload
 
 On 14 December 2026 at 12:49 Dubai time, the Mega 2560 received the
@@ -29,7 +62,7 @@ after 21 seconds showed the same idle state with no intervening reset.
 kind=reply cmd=status ack=state usb=2 rc=0 error=0 error_name=None status=0 phase=0 phase_name=idle channel=0 scale=0 weight_x10=0 elapsed_x10=0 commissioned=1
 ```
 
-Only `status` and `list` were sent. Status ends the startup HIGH window.
+Only `status` and `list` were sent. In that earlier build, status ended startup HIGH.
 Relay timing, GPIO levels, scale feedback and powered operation remain untested.
 
 ## Previous Mega One-Shot firmware
