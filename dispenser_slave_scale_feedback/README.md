@@ -76,3 +76,17 @@ Only the Milk scale was programmed.
 - Backups and logs stay local in `.tools/backups/milk-0x2A-before-upload-20261214-8Ne4WY/`.
   Check the unloaded zero, the 500 g reference and live I²C readings on
   the assembled system before dispensing.
+
+## Sauce scale upload on 14 December 2026
+
+At 12:54 Dubai time a second Nano Every received the Sauce build at `0x2B`
+from [`08289e2`](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/commit/08289e28f3a3211adb6d254ba1b70473f6d48435).
+Both scales now use protocol v2 for [Mega 0x0300](../motor_board_controller_2/RELIABILITY.md).
+
+- The programmer verified all 10,950 bytes. A separate flash readback matched
+  the Sauce binary byte for byte. The HEX file SHA-256 is
+  `25d5755144d09c2525ebaab7cb888ffbbdf47715395c5ba9d1727fefba6b36df`.
+- All 256 EEPROM bytes matched the pre-upload backup. The calibration
+  checksum passed and startup reported `EEPROM: loaded scale.` at 115200 baud.
+- Backups and logs stay local in `.tools/backups/sauce-0x2B-before-upload-20261214-V05GBv/`.
+  Physical weighing and communication with the Mega still need verification.
