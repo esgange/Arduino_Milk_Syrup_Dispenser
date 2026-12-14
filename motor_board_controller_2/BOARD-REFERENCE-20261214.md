@@ -48,12 +48,21 @@ MOTOR19 (Milk5) -> pin 39 : OFF
 MOTOR20 (Milk6) -> pin 41 : OFF
 MOTOR21 (Milk7) -> pin 43 : OFF
 MOTOR22 (Milk8) -> pin 45 : OFF
+[clear] system state reset; outputs off; speed=LOW (standby, coil OFF); faultFlag=OFF
+[event] ABORTED t=0.000 s
+Unknown command. Type 'help'.
 ```
 
 The firmware reported idle, no flagged fault and all 22 listed motors OFF.
 The status line has two spaces between `(code=0)` and `faultFlag`. Help
 advertises `rinse`, but the list gives no rinser channel, pin or state.
 The transcript does not establish electrical output levels or scale health.
+
+The last three lines appeared after the motor list. The `clear` reply reports
+LOW speed, coil OFF and a cleared fault flag. The `abort` event shows a time
+of `0.000 s`. The only `status` reply precedes both commands, so the state
+and fault flag after the abort remain unknown. The transcript omits the
+input that produced the unknown-command reply.
 
 ## Comparison for future firmware work
 
@@ -62,6 +71,9 @@ The transcript does not establish electrical output levels or scale health.
 | Startup | Mega One-Shot banner and automatic command guide | Automatic command guide followed by a structured boot reply |
 | Status | Human-readable state, code and fault flag | Structured USB reply with status, error, phase, channel and scale |
 | List | One row per motor with number, ingredient name, pin and state | Pins grouped by ingredient, rinser pin and structured USB reply |
+| Clear | Reports a reset, outputs off, LOW speed, coil OFF and fault flag OFF | A successful clear turns off the motors and rinser and leaves the speed relay selection unchanged |
+| Abort | Prints an `ABORTED` event with elapsed seconds | From healthy idle, replies `cmd=abort ack=ok` with `status=6` and `phase_name=fault` |
+| Unknown command | Prompts the user to type `help` | Replies `cmd=invalid ack=rejected` with `error_name=BadArgs` |
 | Motor selection | Help lists `motor1` through `motor22`, ingredient names and short aliases | Ingredient names, short aliases and numeric Mega pins. No `motorN` selector |
 | Ingredients | Motors 1–14 are Sauce1–14. Motors 15–22 are Milk1–8 | Channels 1–15 are Sauce1–15. Channels 16–22 are Milk1–7. Channel 23 is the rinser on D49 |
 | Trigger speed | Help lists `s` and `speed` for high speed, low speed by default | Parser accepts both forms and defaults to low speed |
@@ -75,16 +87,26 @@ layout when reproducing the console. In particular, `milk1` refers to a
 different pin in each layout.
 
 The [legacy sketch](../dispenser_I2C_master_modbusRTU_slave/dispenser_I2C_master_modbusRTU_slave.ino)
-matches the banner, core command list and idle status format. It waits
-for `help`, lacks the final two help lines and lists 8 milk names before
-15 sauce names without the `MOTOR` numbers. Neither tracked sketch matches
-the full transcript.
+matches the banner, core command list, idle status, `clear` and unknown-command
+replies. Its `logEvent()` adds an extra `g,` after the event label. For an
+abort immediately after a clear, it prints `[event] ABORTED g, t=0.000 s`.
+The installed board prints `[event] ABORTED t=0.000 s`. The legacy sketch
+also waits for `help`, lacks the final two help lines and lists 8 milk names
+before 15 sauce names without the `MOTOR` numbers.
+
+An offline test of the [Controller 2 USB console](UsbConsole.cpp) with
+simulated hardware confirmed that an unknown command leaves the abort
+fault latched. The [controller](Controller.cpp) accepts `clear` only when
+no operation is active and the inputs have been healthy for at least
+500 ms. Copying the installed board's `coil OFF` message would be misleading
+unless the relay state is known.
 
 For future work, distinguish a physical channel (`motorN`), a short milk name
 (`mN`) and a bare Mega pin number. Preserve the structured replies used by
 the [USB client](../tools/dispenser_usb.py) when considering a human-readable
 status display.
 
-Exact serial line endings, active and faulted replies, Modbus IDs and
-scale routing remain unverified on the installed build. No firmware image
-was read or written, and no actuator commands were issued for these notes.
+Exact serial line endings, active and faulted `status` replies, Modbus IDs
+and scale routing remain unverified on the installed build. The comparison
+used the supplied transcript and offline checks. No firmware image was
+read or written.
