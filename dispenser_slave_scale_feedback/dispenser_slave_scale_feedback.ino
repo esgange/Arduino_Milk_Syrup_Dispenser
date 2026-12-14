@@ -15,6 +15,8 @@ const byte PIN_LED_GREEN = 0;
 const byte PIN_LED_RED   = 1;
 
 const uint8_t I2C_ADDR = 0x2B;
+// Opt in only for bench diagnostics. No periodic or per-dose log in production.
+constexpr bool kScaleDebugLog = false;
 
 const uint16_t SCAN_INTERVAL_US = 2000;
 const uint32_t BTN_DEBOUNCE_MS  = 50;
@@ -745,7 +747,7 @@ void loop() {
     g_filterCount = 0;
     g_buzzerUntilMs = millis() + BUZZER_ON_MS;
 
-    Serial.println(F("Tare done (I2C 'R')."));
+    if (kScaleDebugLog) Serial.println(F("Tare done (I2C 'R')."));
     setRedLED(false);
     g_overflowDisplay = false;
 
@@ -912,7 +914,7 @@ void loop() {
 
     uint32_t now = millis();
 
-    if (now - g_lastPrintMs >= 200) {
+    if (kScaleDebugLog && now - g_lastPrintMs >= 200) {
       g_lastPrintMs = now;
 
       Serial.print(F("mode="));

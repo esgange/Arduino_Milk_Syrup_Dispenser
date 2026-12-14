@@ -43,6 +43,8 @@ class Controller {
   explicit Controller(Hardware& hardware, bool commissioned = kHardwareCommissioned)
       : hw_(hardware), commissioned_(commissioned) {}
   void begin();
+  // USB help/list bypass execute() but still end the manual startup window.
+  void cancelStartup();
   void tick(bool allowScaleIo = true);
   Error execute(const Command& command);
   void result(Error commandError, uint16_t seq, uint16_t registers[11]) const;
@@ -59,7 +61,7 @@ class Controller {
   uint16_t operation_ = 0;
   uint8_t channel_ = 0, scale_ = 0, zeros_ = 0;
   uint16_t weight_ = 0, slowAt_ = 0, stopAt_ = 0;
-  bool desiredHigh_ = false;
+  bool desiredHigh_ = false, railHigh_ = false, startup_ = false;
   bool healthy_ = false, started_ = false;
   uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
   uint32_t motorOffMs_ = 0;
@@ -67,6 +69,7 @@ class Controller {
   void latch(Error error);
   bool checkInputs();
   bool deadline();
+  void selectRail(bool high);
   void switchRail(bool high, uint32_t motorOffMs = kMotorOffBeforeRelayMs);
   void finish();
   static Error validate(const Command& command);

@@ -7,6 +7,11 @@ Keep its companion files in the same folder. At startup it prints the command gu
 and boot status over USB at 115200 baud. See the [USB guide](motor_board_controller_2/USB_TESTING.md)
 and the [standalone Arduino IDE export](standalone/README.md).
 
+**Manual buttons share the speed relay.** With healthy inputs and no commands,
+the Mega selects HIGH on D23 from 0.5 s to 20 s after startup. It leaves all
+motor and rinser enables off. A held button can run a motor independently of
+the Mega, even during an abort. See [manual operation](motor_board_controller_2/README.md#manual-buttons-and-the-startup-relay).
+
 Channels **1–15** drive Sauce1–15, **16–22** drive Milk1–7, and **23** drives the rinser.
 See the [Mega pin and Modbus ID table](motor_board_controller_2/hardware-map.csv). D47 stays unused.
 Read the [audit and remaining hardware limitations](motor_board_controller_2/AUDIT.md) before use.

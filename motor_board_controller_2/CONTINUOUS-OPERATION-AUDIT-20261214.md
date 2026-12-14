@@ -10,6 +10,11 @@ the Nano Every scale sketch. Results describe repository code and offline
 tests. The [installed Mega firmware](BOARD-REFERENCE-20261214.md) differs.
 No port was opened, board flashed or real motor energized.
 
+**Follow-up in [Mega 0x0203](AUDIT.md#manual-speed-and-log-volume).**
+An accepted trigger or rinse now times out if it cannot start within 1 s.
+The results below describe the earlier build. The stale scale and other
+unresolved findings still apply.
+
 ## Fix before unattended use
 
 ### 1. Require fresh scale data and distinguish overload

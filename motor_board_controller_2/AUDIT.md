@@ -4,6 +4,31 @@ See the [continuous operation audit](CONTINUOUS-OPERATION-AUDIT-20261214.md)
 for the December rollover, overflow, communications and fault recovery tests
 on the Mega and Nano Every.
 
+## Manual speed and log volume
+
+Firmware `0x0203` (14 December 2026) adds the [D23 startup window](README.md#manual-buttons-and-the-startup-relay)
+and returns to LOW after commanded runs. The manual buttons and Mega can
+each operate the driver independently. No software stop can override a held
+button. The Mega still starts with every motor and rinser output LOW.
+
+A 60 s simulated RTU stream previously let an accepted rinse hold the rail
+HIGH without starting, then start when traffic stopped. A pending trigger or
+rinse now expires at 1 s with Timeout. In the repeat test both D23 and D49
+were LOW at 60 s and stayed LOW when traffic stopped. This deadline covers
+accepted requests. Partial USB lines, duplicate transactions and stale scale
+feedback remain separate issues in the continuous operation audit.
+
+The scale omits routine status and per-dose serial prints by default.
+The 19 controller groups include 10,000 back-to-back USB help/status pairs,
+startup rollover, idle faults and command handoff. All 28 Python USB tests
+passed. Temporary host simulations also checked the Mega loop with a blocked
+USB transmitter, one million doses and one million scale filter windows.
+The modular and standalone Mega builds each used 16,276 bytes flash and
+2,878 bytes static RAM. The Nano Every build used 12,524 and 742 bytes
+respectively. No board was flashed or motor powered for this revision.
+
+## Original audit
+
 Date: 2026-11-05. Upstream: [esgange/Arduino_Milk_Syrup_Dispenser](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser), base commit `9d64201` (`major update`). Local branch: `motor-board-controller-2`.
 
 Scope: controller firmware and the interfaces needed to adapt it to the restored hardware. Original controller, reference master, scale, steam-wand sketches, and upstream PCB assets remain unchanged. This is not a complete audit of every peripheral firmware or an electrical certification.

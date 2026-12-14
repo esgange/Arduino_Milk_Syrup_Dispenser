@@ -107,7 +107,8 @@ static void handleRtu() {
 void setup() {
   for (uint8_t i = 0; i < 22; ++i) safeOutput(kMotorPins[i]);
   safeOutput(kRinserPin);
-  safeOutput(kRelayPin);  // Coil de-energized at boot, regardless of rail mapping.
+  hardware.selectRail(false);  // Preload the LOW-speed level before enabling D23.
+  pinMode(kRelayPin, OUTPUT);
   safeOutput(kRs485DirectionPin);
   safeOutput(kStatusPin);
   safeOutput(A4);  // Buzzer left silent: direct-drive current is not qualified.

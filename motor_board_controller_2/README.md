@@ -12,8 +12,8 @@ but the ingredient names differ from channel 15 onward. Its revision is unknown.
 ## Status and motor enable
 
 Before unattended use, review the [continuous operation audit](CONTINUOUS-OPERATION-AUDIT-20261214.md).
-It documents stale scale readings, delayed timed starts and two rollover issues
-reproduced in simulation.
+Firmware `0x0203` bounds delayed timed starts. Stale scale readings and two
+rollover issues reproduced in simulation remain open.
 
 `BoardConfig.h` now sets `kHardwareCommissioned = true`, at the user's request for a motor-enabled build. Dispense, trigger, and rinse are available over Modbus and USB, subject to normal argument validation, healthy inputs, fault latches, and the single-actuator interlock. This flag is software permission, **not proof of electrical qualification**.
 
@@ -42,16 +42,48 @@ The authoritative table is [hardware-map.csv](hardware-map.csv), derived from th
 
 D47 is unused and never driven by this sketch. CN2/CN3: pin 1=GND, 2=SCL, 3=SDA, 4=LOW (not 5 V). Mega VIN is also LOW. Driver logic uses the board 5 V rail from the Mega as wired.
 
-CN31 is not an independently scanned GPIO button panel. Its motor-button branches connect into the driver-enable circuitry, not separate MCU input pins; RINSBUTTON has no onward connection in the restored netlist. No fictitious button inputs are implemented. External buttons may bypass software interlocking; verify this electrically.
+## Manual buttons and the startup relay
+
+The operator confirmed that the manual motor buttons and Mega outputs drive
+the motor controller inputs in parallel. Either can run a motor. The Mega
+cannot read the buttons, stop a motor held on by a button or enforce the
+one-motor limit across the two control paths. The restored CN31 netlist shows
+no onward connection for RINSBUTTON.
+
+| Time from controller startup or reset | D23 with healthy inputs and no commands |
+| --- | --- |
+| First 500 ms | LOW while the Mega checks the inputs |
+| 500 ms through just before 20 s | HIGH for manual operation |
+| 20 s onward | LOW while idle |
+
+All 23 Mega load outputs stay off throughout this window. The first parsed
+USB command (including `help`, `list` or `status`) or Modbus command delivered
+to this controller ends the window, even if rejected as not ready. Boot help,
+incomplete lines, bad CRCs and other slave addresses do not count. A fault
+also ends the window. A locked build never enters it. Only a reset can open
+a new window, including a reset caused by opening USB. Idle time, `clear`
+and timer rollover cannot reopen it.
+
+An accepted command takes over speed selection. A HIGH trigger or rinse can
+keep HIGH without an extra relay cycle. A dispense returns to LOW for tare.
+The 20 s boundary never changes the speed of a commanded run. When an
+operation completes or faults, the Mega leaves its motor outputs off for
+100 ms before returning HIGH to LOW, unless a new command takes control.
+
+**LOW still runs a motor when its button is pressed.** A button held during
+a relay change can keep the driver under load. All buttons also share HIGH
+during a commanded HIGH operation. Keep buttons released during transitions,
+resets and automatic operation. Verify the relay supply, contact polarity
+and independent shutdown with the actual wiring before powered tests.
 
 ## Operating behavior
 
-- All motor/rinser output latches are set LOW before their pin direction is enabled. Relay coil starts de-energized. A bootloader/reset interval is outside this sketch's control; external enable pull-downs/interlocks are still required.
+- All motor/rinser output latches are set LOW before their pin direction is enabled. D23 starts LOW, then follows the startup window above. External enable pull-downs and interlocks are still required during bootloader and reset intervals.
 - All starts require healthy inputs for 500 ms. Any sampled leak or motor fault stops every commanded load and latches the first fault. There is no old 0.5–3 second running-fault debounce; nuisance trips must be investigated, not bypassed.
 - Faults stop dispensing, triggering, rinsing, and pending starts. Even from idle, `abort` turns off the outputs and latches `Aborted` (status 6, error 8). A prior fault keeps priority. New starts remain blocked until `clear` succeeds. Clearing requires no active operation and 500 ms of continuously healthy fault inputs. It never restarts a motor.
-- At startup of an operation the controller holds the motor OFF for 100 ms, selects the supply and waits 50 ms for the relay before starting the motor. The HIGH to LOW transition during dispensing uses a longer rest as described below. These bench timings still need physical verification. The relay remains in its last position after completion or a fault.
+- At startup of an operation the controller holds the motor OFF for 100 ms, selects the supply and waits 50 ms for the relay before starting the motor. The HIGH to LOW transition during dispensing uses a longer rest as described below. These bench timings still need physical verification.
 - `kHighRailRelayLevel = true` retains the old assumption that D23 HIGH selects raw 24 V. Confirm contact polarity on the physical relay before enabling outputs; change this setting if needed. LOW is the existing LM2596 rail, intended approximately 7.5–12 V, with no hardware adjustment made here.
-- Trigger defaults to LOW; `speed` selects HIGH. Rinse selects HIGH, matching the legacy command. Timed-run duration counts actual output-on time after relay settling. Range: 0.1–600.0 s.
+- Trigger defaults to LOW. `speed` selects HIGH. Rinse selects HIGH. A trigger or rinse that has not started within 1 s of acceptance latches Timeout (5), even during serial traffic. The requested 0.1–600.0 s duration counts actual output-on time after relay settling.
 - Dispense tares/arms the selected scale while all motors are OFF. It waits at least 3 s, then requires three near-zero readings (within 0.2 g and below the stop threshold). No valid tare by 5 s faults. This reduces the old tare race but **is not a freshness/ready handshake**.
 - Dispense starts HIGH unless the slowdown threshold rounds to zero, including `slowPct=0`, which starts LOW. Targets must be positive and at most 999.0 g.
 - At `target * slowPct / 100`, a running HIGH motor turns OFF for **500 ms** before the relay selects LOW. The motor stays OFF for another 50 ms while the relay settles, so the earliest LOW restart is 550 ms after stopping. Scale polling, fault checks, abort and the original timeout remain active. Reaching the cutoff or receiving a scale hit during either wait cancels the restart and enters finishing.
@@ -110,7 +142,7 @@ Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 | 0x0106 | Last selected scale: 0=none/rinse, 1=Milk, 2=Sauce |
 | 0x0107 | Phase: 0=idle, 1=taring, 2=dead time, 3=relay settling, 4=running, 5=finishing, 6=fault |
 | 0x0108 | Last selected physical channel: 1–22=motor, 23=rinser, 0=none |
-| 0x0109 | Firmware version 0x0202 |
+| 0x0109 | Firmware version 0x0203 |
 | 0x010A | Actuation-enable flag (USB field `commissioned`): 0=locked, 1=enabled; not electrical certification |
 
 Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, **9=HardwareLocked, 10=NotReady**.

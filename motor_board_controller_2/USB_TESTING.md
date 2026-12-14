@@ -22,7 +22,8 @@ which was compiled and tested locally.
    and the port corresponding to your connected Mega.
 4. Click **Verify**, then **Upload**. Wait for the successful upload message.
 5. Open **Serial Monitor**. Set **115200 baud** and **Newline** (CRLF also works).
-   Opening the port may reset the board. Startup automatically prints the same
+   Opening the port may reset the board and reopen the [manual HIGH window](README.md#manual-buttons-and-the-startup-relay).
+   Startup automatically prints the same
    command guide as `help`, followed by the `kind=boot` status line. Wait about
    three seconds, then send
    `status`. This build reports `kind=reply cmd=status`, `usb=2`, and `commissioned=1`.
@@ -50,9 +51,16 @@ uploaded firmware is locked. Missing `usb=2` means it predates this USB update.
 
 The Serial Monitor displays the command guide once at startup, boot status, and
 command replies, **not a continuous log**. Send `help` to display the guide again
-if you opened the monitor after startup and missed it. Startup only prints text;
-it does not execute the listed commands. This guide is sent on USB only, leaving
-the Serial1 Modbus interface unchanged.
+if you opened the monitor after startup and missed it. Printing the guide
+does not execute any commands. Sending `help`, `list` or `status` ends the manual
+HIGH window. The Python console sends `status` on connection.
+
+The Mega reuses a fixed 640-byte reply buffer and holds at most one further
+complete line. Neither board stores a log history. The Python console writes
+to the terminal without creating files. The scale disables periodic and
+per-dose debug output by default. If a separate program records serial output
+to disk, set a size or rotation limit in that program.
+
 There are no unsolicited completion/fault lines: send `status` to observe progress,
 completion, or a latched fault. A long gap in polling does not disable the firmware's
 fault and timeout checks. Do not paste a batch of commands; this is not a pipelined
@@ -167,7 +175,13 @@ bypass a physical fault to make a test run.
 | `trigger Milk1 5`, then `rinse 1` while active in Serial Monitor | Wait for the trigger reply first; rinse is rejected Busy and is not queued |
 | `abort` from idle, during an operation or during the speed change | Outputs off, pending start cancelled, Aborted error 8 latched until cleared |
 | `clear` after recovery | Idle, outputs remain off |
-| Reset/reopen the console | Boot/status only; no automatic actuator start |
+| Reset with no incoming commands | All motor and rinser pins LOW. With healthy inputs, D23 goes HIGH at 500 ms and LOW at 20 s. |
+| Send `status` during startup HIGH | D23 returns LOW and stays LOW until a command requests HIGH or the Mega resets. |
+| Command a HIGH run across 20 s | The motor runs for the requested time. D23 returns LOW after completion and the 100 ms motor-off wait. |
+
+The manual buttons can hold driver enables active even during a software
+abort. Keep them released. A timed start delayed for 1 s after acceptance
+must latch Timeout (5) and stay stopped when communications resume.
 
 The Python console waits after a start, so use Ctrl-C to abort there. Use Serial
 Monitor for the explicit Busy check. Do not open both applications simultaneously.

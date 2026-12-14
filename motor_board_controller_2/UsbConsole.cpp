@@ -7,6 +7,7 @@ namespace mbc2 {
 // This is queued text only; it never executes the example commands.
 static const char kHelpText[] =
     "Motor Board Controller 2 - USB debug (115200 baud)\r\n"
+    "D23 HIGH at boot 0.5-20s until a command or fault.\r\n"
     "help | list | status | clear | abort\r\n"
     "Channels 1..15 Sauce1..15, 16..22 Milk1..7, 23 Rinser. Numbers are Mega pins.\r\n"
     "trigger <motor> <seconds> [speed] (LOW; speed=HIGH)\r\n"
@@ -75,6 +76,8 @@ void UsbConsole::status(const uint16_t r[11], const char* kind, const char* comm
   sent_ = 0;
 }
 void UsbConsole::begin() {
+  // Longest combination of status fields fits in 196 bytes, including CRLF.
+  static_assert(sizeof(kHelpText) + 200 <= sizeof(output_), "USB help needs more space");
   uint16_t regs[11];
   controller_.result(controller_.fault(), 0, regs);
   status(regs, "boot", "none", "state", kHelpText);
@@ -90,6 +93,7 @@ void UsbConsole::service() {
   const bool list = !line_.invalid() && singleWord(line_.line(), "list");
   // Never wait for TX before ABORT, nor defer a conflicting start until idle.
   if (!executed_) {
+    if (help || list) controller_.cancelStartup();
     const Error error = help || list ? None : parsed ? controller_.execute(command) : BadArgs;
     controller_.result(error, 0, pendingResult_);
     executed_ = true;

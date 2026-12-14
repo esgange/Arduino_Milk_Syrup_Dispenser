@@ -3,7 +3,8 @@
 // Open this file in Arduino IDE, or paste its entire contents into a new sketch.
 // No companion .h/.cpp files are needed. Arduino AVR Boards 1.8.6 required.
 // Motor commands are ENABLED. Fault shutdowns, timeouts, and the one-output
-// interlock remain active. No actuator automatically starts on boot.
+// interlock remain active. Boot can select D23 HIGH from 0.5 to 20 s.
+// The Mega leaves all motor enables OFF. Manual buttons can run motors.
 // Disconnect external motor power before uploading/resetting the board.
 // USB Serial Monitor: 115200 baud, New Line. Send status to check:
 // usb=2 commissioned=1. Modbus compatibility is retained.
@@ -46,7 +47,15 @@ constexpr uint32_t kDispenseSlowdownRestMs = 500;  // HIGH to LOW only, before r
 static_assert(kDispenseSlowdownRestMs >= kMotorOffBeforeRelayMs,
               "Dispense rest must cover the minimum motor-off interval");
 constexpr uint32_t kRelaySettleMs = 50;
+// A delayed trigger/rinse must not hold the manual rail HIGH indefinitely.
+constexpr uint32_t kTimedStartDeadlineMs = 1000;
+static_assert(kMotorOffBeforeRelayMs + kRelaySettleMs < kTimedStartDeadlineMs,
+              "Timed starts need time for relay sequencing");
 constexpr uint32_t kHealthyBeforeClearMs = 500;
+// D23 only. The manual motor buttons drive the enables independently of the Mega.
+constexpr uint32_t kManualHighEndMs = 20000;
+static_assert(kHealthyBeforeClearMs >= kMotorOffBeforeRelayMs &&
+              kHealthyBeforeClearMs < kManualHighEndMs, "Invalid startup relay timing");
 constexpr uint32_t kScalePollMs = 50;
 constexpr uint32_t kScaleReadDeadlineMs = 250;
 constexpr uint32_t kTareMinimumMs = 3000;
@@ -56,7 +65,7 @@ constexpr uint8_t kTareZeroSamples = 3;
 constexpr uint32_t kFinishSettleMs = 500;
 constexpr uint32_t kMaxRunMs = 600000;
 constexpr uint16_t kMaxTargetX10 = 9990;
-constexpr uint16_t kVersion = 0x0202;
+constexpr uint16_t kVersion = 0x0203;
 
 // Channels 1..15 are Sauce, 16..22 are Milk. Only Rinse selects channel 23.
 constexpr uint8_t kSauceIdBase = 20;  // Sauce1 = 21
@@ -120,6 +129,8 @@ class Controller {
   explicit Controller(Hardware& hardware, bool commissioned = kHardwareCommissioned)
       : hw_(hardware), commissioned_(commissioned) {}
   void begin();
+  // USB help/list bypass execute() but still end the manual startup window.
+  void cancelStartup();
   void tick(bool allowScaleIo = true);
   Error execute(const Command& command);
   void result(Error commandError, uint16_t seq, uint16_t registers[11]) const;
@@ -136,7 +147,7 @@ class Controller {
   uint16_t operation_ = 0;
   uint8_t channel_ = 0, scale_ = 0, zeros_ = 0;
   uint16_t weight_ = 0, slowAt_ = 0, stopAt_ = 0;
-  bool desiredHigh_ = false;
+  bool desiredHigh_ = false, railHigh_ = false, startup_ = false;
   bool healthy_ = false, started_ = false;
   uint32_t healthySince_ = 0, startedAt_ = 0, phaseAt_ = 0;
   uint32_t motorOffMs_ = 0;
@@ -144,6 +155,7 @@ class Controller {
   void latch(Error error);
   bool checkInputs();
   bool deadline();
+  void selectRail(bool high);
   void switchRail(bool high, uint32_t motorOffMs = kMotorOffBeforeRelayMs);
   void finish();
   static Error validate(const Command& command);
@@ -230,13 +242,32 @@ void Controller::begin() {
   fault_ = None;
   healthy_ = false;
   started_ = false;
+  // setup() has initialized the relay and all motor pins LOW.
+  railHigh_ = false;
+  startup_ = commissioned_;
   checkInputs();
 }
 
+void Controller::selectRail(bool high) {
+  if (railHigh_ == high) return;
+  hw_.selectRail(high);
+  railHigh_ = high;
+}
+
+void Controller::cancelStartup() {
+  if (!startup_) return;
+  startup_ = false;
+  selectRail(false);  // No Mega-controlled load has started in this window.
+}
+
 void Controller::latch(Error error) {
+  cancelStartup();
   hw_.outputsOff();
-  if (busy()) elapsedMs_ = hw_.nowMs() - startedAt_;
-  // Keep the relay where it is: do not switch contacts immediately on shutdown.
+  // Repeated fault samples must not restart the relay release timer.
+  if (busy()) {
+    phaseAt_ = hw_.nowMs();
+    elapsedMs_ = phaseAt_ - startedAt_;
+  }
   phase_ = Phase::Fault;
   if (fault_ == None) fault_ = error;  // Preserve the first fault.
 }
@@ -279,8 +310,17 @@ Error Controller::execute(const Command& c) {
     latch(Aborted);
     return fault_;  // Report the latched error immediately, including any earlier fault.
   }
-  tick();  // Fresh inputs and deadlines before accepting ANY operation.
+  // Check faults and deadlines first. A command at the qualification boundary
+  // must not briefly enable startup HIGH before it takes control.
+  tick(!startup_);
   const Error invalid = validate(c);
+  if (startup_) {
+    // Hand HIGH straight to a timed HIGH run without pulsing the relay LOW.
+    if (invalid == None && (c.opcode == Rinse || (c.opcode == Trigger && c.flags == 1)))
+      startup_ = false;
+    else
+      cancelStartup();
+  }
   if (invalid != None) return invalid;
   if (c.opcode == Status) return fault_;
   if (c.opcode == Clear) {
@@ -340,9 +380,15 @@ bool Controller::deadline() {
     latch(ScaleFault);
     return true;
   }
-  if (operation_ != Dispense && phase_ == Phase::Running && now - runAt_ >= limitMs_) {
-    finish();
-    return true;
+  if (operation_ != Dispense) {
+    if (phase_ != Phase::Running && now - startedAt_ >= kTimedStartDeadlineMs) {
+      latch(Timeout);
+      return true;
+    }
+    if (phase_ == Phase::Running && now - runAt_ >= limitMs_) {
+      finish();
+      return true;
+    }
   }
   return false;
 }
@@ -357,12 +403,26 @@ void Controller::switchRail(bool high, uint32_t motorOffMs) {
 
 void Controller::finish() {
   hw_.outputsOff();
-  elapsedMs_ = hw_.nowMs() - startedAt_;
+  phaseAt_ = hw_.nowMs();
+  elapsedMs_ = phaseAt_ - startedAt_;
   phase_ = Phase::Idle;
 }
 
 void Controller::tick(bool allowScaleIo) {
-  if (!checkInputs() || !busy()) return;
+  checkInputs();
+  if (startup_) {
+    // Any unhealthy sample cancels startup permanently, so healthySince_ is
+    // still the boot timestamp. Expiry also runs during serial transmission.
+    const uint32_t age = hw_.nowMs() - healthySince_;
+    if (age >= kManualHighEndMs) cancelStartup();
+    else if (allowScaleIo && age >= kHealthyBeforeClearMs) selectRail(true);
+    return;
+  }
+  // Return manual controls to LOW after a commanded HIGH run. Never override
+  // the normal relay sequencing of a start or the 500 ms dispensing rest.
+  if ((!busy() || phase_ == Phase::Taring) && railHigh_ &&
+      hw_.nowMs() - phaseAt_ >= kMotorOffBeforeRelayMs) selectRail(false);
+  if (!busy()) return;
   if (deadline()) return;
   // During RS-485 transmission service shutdowns, but defer I2C and starts.
   if (!allowScaleIo) return;
@@ -403,7 +463,7 @@ void Controller::tick(bool allowScaleIo) {
   switch (phase_) {
     case Phase::DeadTime:
       if (now - phaseAt_ >= motorOffMs_) {
-        hw_.selectRail(desiredHigh_);
+        selectRail(desiredHigh_);
         phase_ = Phase::RelaySettle;
         phaseAt_ = now;
       }
@@ -646,6 +706,7 @@ namespace mbc2 {
 // This is queued text only; it never executes the example commands.
 static const char kHelpText[] =
     "Motor Board Controller 2 - USB debug (115200 baud)\r\n"
+    "D23 HIGH at boot 0.5-20s until a command or fault.\r\n"
     "help | list | status | clear | abort\r\n"
     "Channels 1..15 Sauce1..15, 16..22 Milk1..7, 23 Rinser. Numbers are Mega pins.\r\n"
     "trigger <motor> <seconds> [speed] (LOW; speed=HIGH)\r\n"
@@ -714,6 +775,8 @@ void UsbConsole::status(const uint16_t r[11], const char* kind, const char* comm
   sent_ = 0;
 }
 void UsbConsole::begin() {
+  // Longest combination of status fields fits in 196 bytes, including CRLF.
+  static_assert(sizeof(kHelpText) + 200 <= sizeof(output_), "USB help needs more space");
   uint16_t regs[11];
   controller_.result(controller_.fault(), 0, regs);
   status(regs, "boot", "none", "state", kHelpText);
@@ -729,6 +792,7 @@ void UsbConsole::service() {
   const bool list = !line_.invalid() && singleWord(line_.line(), "list");
   // Never wait for TX before ABORT, nor defer a conflicting start until idle.
   if (!executed_) {
+    if (help || list) controller_.cancelStartup();
     const Error error = help || list ? None : parsed ? controller_.execute(command) : BadArgs;
     controller_.result(error, 0, pendingResult_);
     executed_ = true;
@@ -863,7 +927,8 @@ static void handleRtu() {
 void setup() {
   for (uint8_t i = 0; i < 22; ++i) safeOutput(kMotorPins[i]);
   safeOutput(kRinserPin);
-  safeOutput(kRelayPin);  // Coil de-energized at boot, regardless of rail mapping.
+  hardware.selectRail(false);  // Preload the LOW-speed level before enabling D23.
+  pinMode(kRelayPin, OUTPUT);
   safeOutput(kRs485DirectionPin);
   safeOutput(kStatusPin);
   safeOutput(A4);  // Buzzer left silent: direct-drive current is not qualified.

@@ -32,5 +32,9 @@ failure. See the linked audit before relying on automatic cutoff.
 - Red LED latches when target reached; cleared on tare or new target
 
 ## Notes
+- `kScaleDebugLog = false` suppresses the five status lines per second and the
+  per-dose I²C tare message. Startup and local button or calibration messages
+  remain available. Set this flag to true only when collecting bench diagnostics.
+  There is no stored event history. EEPROM holds calibration data.
 - Sign is inverted in firmware to match flipped sensor orientation.
 - Auto-idle after 60 s without a ≥1 g change while in READING.

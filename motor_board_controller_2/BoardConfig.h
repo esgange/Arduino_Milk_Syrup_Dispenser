@@ -30,7 +30,15 @@ constexpr uint32_t kDispenseSlowdownRestMs = 500;  // HIGH to LOW only, before r
 static_assert(kDispenseSlowdownRestMs >= kMotorOffBeforeRelayMs,
               "Dispense rest must cover the minimum motor-off interval");
 constexpr uint32_t kRelaySettleMs = 50;
+// A delayed trigger/rinse must not hold the manual rail HIGH indefinitely.
+constexpr uint32_t kTimedStartDeadlineMs = 1000;
+static_assert(kMotorOffBeforeRelayMs + kRelaySettleMs < kTimedStartDeadlineMs,
+              "Timed starts need time for relay sequencing");
 constexpr uint32_t kHealthyBeforeClearMs = 500;
+// D23 only. The manual motor buttons drive the enables independently of the Mega.
+constexpr uint32_t kManualHighEndMs = 20000;
+static_assert(kHealthyBeforeClearMs >= kMotorOffBeforeRelayMs &&
+              kHealthyBeforeClearMs < kManualHighEndMs, "Invalid startup relay timing");
 constexpr uint32_t kScalePollMs = 50;
 constexpr uint32_t kScaleReadDeadlineMs = 250;
 constexpr uint32_t kTareMinimumMs = 3000;
@@ -40,7 +48,7 @@ constexpr uint8_t kTareZeroSamples = 3;
 constexpr uint32_t kFinishSettleMs = 500;
 constexpr uint32_t kMaxRunMs = 600000;
 constexpr uint16_t kMaxTargetX10 = 9990;
-constexpr uint16_t kVersion = 0x0202;
+constexpr uint16_t kVersion = 0x0203;
 
 // Channels 1..15 are Sauce, 16..22 are Milk. Only Rinse selects channel 23.
 constexpr uint8_t kSauceIdBase = 20;  // Sauce1 = 21
