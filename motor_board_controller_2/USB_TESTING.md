@@ -4,8 +4,9 @@ Run the commands below from the repository root on `main`.
 The source enables motor commands (`kHardwareCommissioned = true`); fault protection
 and the one-actuator restriction remain in force. This does **not** electrically
 qualify the board. The [November upload](UPLOAD-20261105.md) used a motor-disabled
-build. The [December board notes](BOARD-REFERENCE-20261214.md) record the earlier
-USB reset check. The buzzer feature in this revision has been tested in simulation.
+build. The [December upload record](BOARD-REFERENCE-20261214.md#buzzer-and-fault-debounce-upload)
+includes the Mega's USB acknowledgement of `beep`. Audible patterns and
+physical fault timing still need a bench check.
 
 Read the [v3 upgrade checklist](RELIABILITY.md) first. Use the matching Nano
 Every scale firmware on both units and update the reference master if used.

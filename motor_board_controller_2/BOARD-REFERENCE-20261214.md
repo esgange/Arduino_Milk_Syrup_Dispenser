@@ -1,5 +1,41 @@
 # Mega serial reference · 14 December 2026
 
+## Buzzer and fault debounce upload
+
+On 14 December 2026 at 13:36 Dubai time, the Mega 2560 received the modular
+firmware from [`1308bca`](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/commit/1308bca649290a0c12bce1d6fd07008a85da05e0).
+This build includes the [buzzer codes](README.md#mega-buzzer-codes) and
+[fault debounce](README.md#fault-debounce) of 1 s for the motor controller
+and 3 s independently for each leak sensor. The operator confirmed USB
+power only and idle controls. Neither scale was programmed.
+
+- The controller, integrated firmware and Python tests passed before upload.
+  The bootloader reported device signature `0x1e9801`. Both read-only backups
+  passed Intel HEX checks. The previous application matched `90bd9f5`.
+- Arduino CLI wrote and verified all 21,972 application bytes. The HEX
+  SHA-256 was `be4cd0f1a8a2fe15b1fa225f6c7a23df15742328a976447e655a04bd507007e9`.
+  The captures, firmware image, checksums and logs are stored locally in
+  `.tools/backups/mega-before-upload-20261214-q4Tt5j/`.
+
+After a USB reset, the startup guide included `beep`. At 115200 baud
+the host sent only the three requests marked with `>` below.
+
+```text
+Boot | IDLE
+Manual speed=HIGH
+> status
+IDLE | speed=HIGH
+> beep
+Buzzer test | 1 short beep
+Manual speed=LOW
+> status
+IDLE | speed=LOW
+```
+
+The two speed reports arrived 19.58 seconds apart. USB confirmed the
+buzzer command was accepted. Sound, relay contacts and fault timing on
+physical inputs remain unverified. No motor commands were sent.
+
 ## Reset and manual speed update
 
 On 14 December 2026 at 13:16 Dubai time, the Mega 2560 received the modular

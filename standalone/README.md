@@ -36,8 +36,8 @@ stops for 500 ms before the relay selects LOW and remains off for another
 Disconnect external motor power before uploading. Select Arduino Mega or Mega
 2560 / ATmega2560, using Arduino AVR Boards 1.8.6. The standalone sketch compiled
 with 21,972 bytes of flash and 3,497 bytes of static RAM. The
-[previous upload](../motor_board_controller_2/BOARD-REFERENCE-20261214.md#reset-and-manual-speed-update)
-predates the buzzer and debounce updates.
+[verified Mega upload](../motor_board_controller_2/BOARD-REFERENCE-20261214.md#buzzer-and-fault-debounce-upload)
+used the modular sketch from the same source revision as this export.
 
 After a successful manual upload, open Serial Monitor at 115200 baud / New Line.
 Startup prints the command guide and `Boot | IDLE` or a named fault.
