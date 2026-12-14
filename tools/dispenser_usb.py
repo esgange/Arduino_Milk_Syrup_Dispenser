@@ -229,6 +229,12 @@ class Client:
                     raise SessionError(f"No complete reply to {expected}; command outcome unknown. Do not retry a start.")
                 if line.startswith("Boot | ") or (expected != "help" and line.startswith("Motor Board Controller 2")):
                     raise SessionError("Board reset during the session. Outcome unknown. No restart was sent.")
+                # A Serial Monitor notice can already be on the wire when CAN
+                # switches the Mega to reply-only mode. Only allow it at sync.
+                if wire == "\x18" and (line.startswith("[event] ")
+                                        or line in ("Manual speed=HIGH", "Manual speed=LOW")):
+                    self.emit(line)
+                    continue
                 if expected in ("help", "list") and not line.startswith(("kind=", "rc=")):
                     self.emit(line)
                     continue

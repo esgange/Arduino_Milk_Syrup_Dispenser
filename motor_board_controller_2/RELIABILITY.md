@@ -86,13 +86,16 @@ after cutoff. There is no additional cup capacity setting or per-recipe timeout.
 
 ## Continuous operation checks
 
-The boards keep no growing event log. The Mega uses fixed buffers and
+The boards keep no growing event log. The Mega queues up to 16
+[live events](USB_TESTING.md#live-events) for Serial Monitor. If transmission
+falls behind, the oldest events give way to newer ones and a warning appears.
+No event writes to EEPROM. The Mega uses fixed buffers and
 the Nano disables routine diagnostic prints by default. If a computer
 captures serial output, configure retention on that computer. The transaction
 record has fixed capacity and overwrites old slots.
 
 Run `make test` for simulated controller, scale, serial and recovery
-checks, then `make stress` for 1,000,000 doses over 115.74 simulated days,
+checks, then `make stress` for 1,000,000 doses and 9,000,000 event snapshots over 115.74 simulated days,
 two millisecond counter wraps and 4,401 rollover positions. The stress
 test uses simulated scale data and storage. Separate tests exercise the
 actual firmware loops with simulated GPIO and I²C, and the EEPROM journal

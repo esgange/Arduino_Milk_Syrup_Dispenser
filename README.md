@@ -4,7 +4,10 @@
 
 The current Mega 2560 sketch is [motor_board_controller_2.ino](motor_board_controller_2/motor_board_controller_2.ino).
 Keep its companion files in the same folder. At startup it prints the command guide
-and boot status over USB at 115200 baud. Serial Monitor shows grams and seconds.
+and boot status over USB at 115200 baud. Serial Monitor prints
+[live events](motor_board_controller_2/USB_TESTING.md#live-events) automatically,
+including motor starts, speed changes, completion and faults. Active doses
+show the motor, elapsed seconds and the latest available weight in grams.
 Use `@status` for the detailed USB v2 reply. Send `beep` for a single short
 buzzer test while idle. See [Mega buzzer codes](motor_board_controller_2/README.md#mega-buzzer-codes),
 the [USB guide](motor_board_controller_2/USB_TESTING.md)

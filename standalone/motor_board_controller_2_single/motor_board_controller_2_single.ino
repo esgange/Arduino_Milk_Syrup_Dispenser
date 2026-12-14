@@ -152,8 +152,25 @@ enum class ScaleState : uint8_t {
   Waiting, Taring, Ready
 };
 enum class ScaleIssue : uint8_t {
-  None, TareRequest, TareTimeout, Read, DoseMismatch, Measurement, Stale, PreStartCutoff
+  None, TareRequest, TareTimeout, Read, DoseMismatch, Measurement, Stale, PreStartCutoff,
+  NoReply, InvalidReply, BusTimeout, SensorFailure
 };
+
+// Capture transitions at their source, including those that happen while a
+// previous serial reply is draining. Formatting belongs to the USB console.
+enum class EventKind : uint8_t {
+  ManualSpeed, Taring, ZeroRetry, TareReady, Slowdown, Extension, Relay, Running,
+  Cutoff, Complete, Fault, StartupFault, Inputs, Modbus, Standby
+};
+struct Event {
+  EventKind kind;
+  uint8_t channel, inputs;
+  bool high, missed, earlier;
+  Error error;
+  ScaleIssue issue;
+  uint16_t weightX10, elapsedX10, opcode;
+};
+enum InputMask : uint8_t { MotorInput = 1, Leak1Input = 2, Leak2Input = 4 };
 class Hardware {
  public:
   virtual ~Hardware() {}
@@ -198,6 +215,8 @@ class Controller {
       : hw_(hardware), buzzer_(hardware), commissioned_(commissioned) {}
   void begin();
   void tick(bool allowScaleIo = true);
+  void enableEvents(bool enabled);
+  bool nextEvent(Event& event);
   Error testBeep();  // USB only, never a Modbus start.
   void scaleStatus(ScaleState (&states)[2]);
   ScaleIssue scaleIssue() const { return scaleIssue_; }
@@ -233,6 +252,13 @@ class Controller {
     bool update(bool asserted, uint32_t now, uint32_t debounceMs);
   };
   FaultTimer motorFault_, leak1_, leak2_;
+  uint8_t confirmedInputs_ = 0;
+  static constexpr uint8_t kEventCount = 16;
+  Event events_[kEventCount];
+  uint8_t eventHead_ = 0, eventCount_ = 0, earlierCount_ = 0;
+  bool eventsEnabled_ = false, eventsMissed_ = false;
+  void report(EventKind kind, Error error = None, uint16_t opcode = 0);
+  Error executeCommand(const Command& command, bool modbus);
   uint16_t nextId_ = 1, lastModbusId_ = 0, dose_ = 0, sampleNo_ = 0;
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
@@ -387,9 +413,10 @@ class UsbConsole {
   size_t length_ = 0, sent_ = 0;
   bool sync_ = false, pendingHigh_ = false, pendingWeight_ = false;
   bool pendingExtraLow_ = false;
-  bool showManual_ = false, announcedHigh_ = false;
   void append(const char* format, ...);
-  void manualNotice();
+  void eventNotice();
+  void appendMotor(uint16_t channel);
+  void appendMeasurement(uint16_t weight, uint16_t elapsed, bool overload);
   void operatorReply(const Command& command, const char* name, const char* prefix);
   void machineReply(const char* name, const char* acknowledgement, const char* prefix);
 };
@@ -462,7 +489,56 @@ void Buzzer::alarm(Error error) {
   }
 }
 
+void Controller::enableEvents(bool enabled) {
+  eventsEnabled_ = enabled;
+  if (!enabled) {
+    eventHead_ = eventCount_ = 0;
+    eventsMissed_ = false;
+  }
+  // A command reply takes priority over pending notices. Mark the older
+  // transitions so a delayed RUNNING line after abort cannot look like a restart.
+  earlierCount_ = eventCount_;
+}
+
+void Controller::report(EventKind kind, Error error, uint16_t opcode) {
+  if (!eventsEnabled_) return;
+  if (eventCount_ == kEventCount) {
+    // Keep the most recent transitions. Never wait on the USB reader.
+    eventsMissed_ = true;
+    eventHead_ = (eventHead_ + 1) % kEventCount;
+    if (earlierCount_) --earlierCount_;
+    --eventCount_;
+  }
+  Event& e = events_[(eventHead_ + eventCount_) % kEventCount];
+  ++eventCount_;
+  e.kind = kind;
+  e.inputs = confirmedInputs_;
+  e.high = railHigh_;
+  e.earlier = e.missed = false;
+  e.error = error;
+  e.issue = scaleIssue_;
+  e.opcode = opcode;
+  // An unrelated idle fault must not inherit the previous motor or weight.
+  e.channel = busy() ? channel_ : 0;
+  e.weightX10 = e.channel && hasWeight() ? weight_ : UINT16_MAX;
+  e.elapsedX10 = e.channel ? (hw_.nowMs() - startedAt_) / 100 : 0;
+}
+
+bool Controller::nextEvent(Event& event) {
+  if (!eventCount_) return false;
+  event = events_[eventHead_];
+  event.earlier = earlierCount_ != 0;
+  if (earlierCount_) --earlierCount_;
+  event.missed = eventsMissed_;
+  eventsMissed_ = false;
+  eventHead_ = (eventHead_ + 1) % kEventCount;
+  --eventCount_;
+  return true;
+}
+
 void Controller::begin() {
+  enableEvents(false);
+  confirmedInputs_ = 0;
   hw_.outputsOff();
   buzzer_.stop();
   phase_ = Phase::Idle;
@@ -499,6 +575,7 @@ void Controller::cancelStartup() {
 }
 
 void Controller::latch(Error error) {
+  const bool manual = startup_;
   cancelStartup();
   hw_.outputsOff();
   // Repeated fault samples must not restart the relay release timer.
@@ -506,13 +583,15 @@ void Controller::latch(Error error) {
     phaseAt_ = hw_.nowMs();
     elapsedMs_ = phaseAt_ - startedAt_;
   }
-  phase_ = Phase::Fault;
   if (fault_ == None) {
     fault_ = error;  // Preserve the first fault for status and clear.
     buzzer_.alarm(error);
+    // Abort already has an immediate USB reply or a Modbus command event.
+    if (error != Aborted) report(manual ? EventKind::StartupFault : EventKind::Fault, error);
   } else if (error == MotorFault || error == LeakFault) {
     buzzer_.alarm(error);
   }
+  phase_ = Phase::Fault;
 }
 
 bool Controller::FaultTimer::update(bool asserted, uint32_t now, uint32_t debounceMs) {
@@ -528,6 +607,14 @@ bool Controller::checkInputs() {
   const bool motor = motorFault_.update(input.motorFault, now, kMotorFaultDebounceMs);
   const bool leak1 = leak1_.update(input.leak1, now, kLeakDebounceMs);
   const bool leak2 = leak2_.update(input.leak2, now, kLeakDebounceMs);
+  const uint8_t confirmed = (motor ? MotorInput : 0) | (leak1 ? Leak1Input : 0) |
+                            (leak2 ? Leak2Input : 0);
+  if (confirmed != confirmedInputs_) {
+    confirmedInputs_ = confirmed;
+    // A subsequent leak can change the alarm while the first fault stays
+    // latched. Report each change, not each sample or repeated buzzer cycle.
+    if (fault_ != None) report(EventKind::Inputs, fault_);
+  }
   if (input.motorFault || input.leak1 || input.leak2) {
     // A pending input blocks new enables and clear immediately. Keep servicing
     // any existing operation and its deadlines until a fault is confirmed.
@@ -599,6 +686,13 @@ void Controller::scaleStatus(ScaleState (&states)[2]) {
 }
 
 Error Controller::execute(const Command& c, bool modbus) {
+  const Error result = executeCommand(c, modbus);
+  if (modbus && c.opcode != Status) report(EventKind::Modbus, result, c.opcode);
+  if (c.opcode == Dispense && result == None) report(EventKind::Taring);
+  return result;
+}
+
+Error Controller::executeCommand(const Command& c, bool modbus) {
   // ABORT must not service a due pending start first, even for a single pulse.
   if (c.opcode == Abort) {
     checkInputs();
@@ -701,6 +795,7 @@ bool Controller::deadline() {
     // Keep the original tare, cutoff, dose ID and elapsed clock. An existing
     // slowdown keeps its remaining rest. A running LOW motor stays on.
     if (desiredHigh_) switchRail(false, kDispenseSlowdownRestMs);
+    report(EventKind::Extension);
     // Bound the transition separately. Only actual LOW running uses the 3 s.
     limitMs_ += phase_ == Phase::Running ? kDispenseExtraLowMs : kTimedStartDeadlineMs;
   }
@@ -731,12 +826,14 @@ void Controller::switchRail(bool high, uint32_t motorOffMs) {
   motorOffMs_ = motorOffMs;
   phase_ = Phase::DeadTime;
   phaseAt_ = hw_.nowMs();
+  if (runStarted_) report(EventKind::Slowdown);
 }
 
 void Controller::finish() {
   hw_.outputsOff();
   phaseAt_ = hw_.nowMs();
   elapsedMs_ = phaseAt_ - startedAt_;
+  report(EventKind::Complete);
   phase_ = Phase::Idle;
   buzzer_.play(1, Buzzer::Short);
 }
@@ -758,12 +855,16 @@ bool Controller::pollScale(bool& fresh) {
   const ScaleState reply = hw_.readScale(scale_, sample);
   // A reply that *finishes* late must not renew either deadline.
   if (!checkInputs() || deadline()) return false;
+  if (reply == ScaleState::NoReply) return failScale(ScaleIssue::NoReply);
+  if (reply == ScaleState::InvalidReply) return failScale(ScaleIssue::InvalidReply);
+  if (reply == ScaleState::BusTimeout) return failScale(ScaleIssue::BusTimeout);
   if (reply != ScaleState::Online) return failScale(ScaleIssue::Read);
   if (sample.dose != dose_) return failScale(ScaleIssue::DoseMismatch);
   if (sample.weightX10 > kMaxTargetX10) return failScale(ScaleIssue::Measurement);
   tareAcknowledged_ = true;
   lastPoll_ = hw_.nowMs();
   if (sample.flags == 0 && phase_ == Phase::Taring && !haveSample_) return true;
+  if (sample.flags & scale_v2::Failure) return failScale(ScaleIssue::SensorFailure);
   // Older v2 Nanos already clamp negative weights to zero, but keep Under
   // set for the entire dose. Later positive weights and Hit are still valid.
   if ((sample.flags & ~(scale_v2::Hit | scale_v2::Under | scale_v2::Over)) != scale_v2::Valid)
@@ -781,6 +882,7 @@ bool Controller::pollScale(bool& fresh) {
     latch(OverLoad);
     return false;
   }
+  const bool firstSample = !haveSample_;
   haveSample_ = fresh = true;
   sampleNo_ = sample.number;
   sampleFlags_ = sample.flags;
@@ -793,17 +895,20 @@ bool Controller::pollScale(bool& fresh) {
       // Discard a pending start, even on the last relay-settling sample.
       // Keep the same tare, dose ID, freshness checks and original deadlines.
       zeros_ = 0;
+      if (firstSample || phase_ != Phase::Taring) report(EventKind::ZeroRetry);
       if (phase_ != Phase::Taring) {
         phase_ = Phase::Taring;
         phaseAt_ = lastPoll_;
       }
     } else if (phase_ == Phase::Taring && ++zeros_ >= kTareZeroSamples) {
       switchRail(slowAt_ != 0);
+      report(EventKind::TareReady);
     }
   } else if (phase_ != Phase::Finishing && hit) {
     hw_.outputsOff();
     phase_ = Phase::Finishing;
     phaseAt_ = hw_.nowMs();
+    report(EventKind::Cutoff);
   } else if (phase_ == Phase::Running && desiredHigh_ && weight_ >= slowAt_) {
     switchRail(false, kDispenseSlowdownRestMs);
   }
@@ -819,17 +924,24 @@ void Controller::tick(bool allowScaleIo) {
     if (age >= kManualHighEndMs) {
       const bool wasHigh = railHigh_;
       cancelStartup();
-      if (wasHigh) buzzer_.play(1, Buzzer::Long);
+      if (wasHigh) {
+        buzzer_.play(1, Buzzer::Long);
+        report(EventKind::ManualSpeed);
+      }
     } else if (allowScaleIo && !railHigh_ && qualified_) {
       selectRail(true);
       buzzer_.play(2, Buzzer::Short);
+      report(EventKind::ManualSpeed);
     }
     return;
   }
   // Return manual controls to LOW after a commanded HIGH run. Never override
   // the normal relay sequencing of a start or the 500 ms dispensing rest.
   if ((!busy() || phase_ == Phase::Taring) && railHigh_ &&
-      hw_.nowMs() - phaseAt_ >= kMotorOffBeforeRelayMs) selectRail(false);
+      hw_.nowMs() - phaseAt_ >= kMotorOffBeforeRelayMs) {
+    selectRail(false);
+    if (!busy()) report(EventKind::Standby);
+  }
   if (!busy() || deadline()) {
     if (allowScaleIo) releaseScale();
     return;
@@ -851,6 +963,7 @@ void Controller::tick(bool allowScaleIo) {
         selectRail(desiredHigh_);
         phase_ = Phase::RelaySettle;
         phaseAt_ = now;
+        report(EventKind::Relay);
       }
       break;
     case Phase::RelaySettle:
@@ -863,6 +976,7 @@ void Controller::tick(bool allowScaleIo) {
         phase_ = Phase::Running;
         runAt_ = now;
         if (extraLow_) limitMs_ = now - startedAt_ + kDispenseExtraLowMs;
+        report(EventKind::Running);
       }
       break;
     case Phase::Finishing:
@@ -1110,7 +1224,7 @@ static const char kHelpText[] =
     "trigger <motor> <seconds> [speed] (LOW, speed=HIGH)\r\n"
     "rinse <seconds> (HIGH, 0.1-600 s)\r\n"
     "dispense <motor> <grams> <slowPct> <softPct> <timeout_s>\r\n"
-    "For g, % and s, 20 = 20.0. Check status for completion.\r\n";
+    "For g, % and s, 20 = 20.0. Events print automatically.\r\n";
 
 static const char* commandName(uint16_t opcode) {
   switch (opcode) {
@@ -1196,6 +1310,10 @@ static const char* scaleIssueName(ScaleIssue issue) {
     case ScaleIssue::TareRequest: return "tare request failed";
     case ScaleIssue::TareTimeout: return "tare timed out";
     case ScaleIssue::Read: return "read failed";
+    case ScaleIssue::NoReply: return "no reply";
+    case ScaleIssue::InvalidReply: return "invalid reply";
+    case ScaleIssue::BusTimeout: return "bus timeout";
+    case ScaleIssue::SensorFailure: return "sensor fault";
     case ScaleIssue::DoseMismatch: return "wrong dose ID";
     case ScaleIssue::Measurement: return "invalid measurement";
     case ScaleIssue::Stale: return "stale reading";
@@ -1220,30 +1338,84 @@ void UsbConsole::machineReply(const char* name, const char* ack, const char* pre
 void UsbConsole::begin() {
   static_assert(sizeof(kHelpText) + 200 <= sizeof(output_), "USB help needs more space");
   length_ = sent_ = 0;
-  showManual_ = controller_.manualStartup();
-  announcedHigh_ = false;
+  controller_.enableEvents(true);
   append("%s", kHelpText);
   if (controller_.fault() != None)
     append("Boot | FAULT %s | Manual HIGH blocked\r\n", errorName(controller_.fault()));
-  else if (!showManual_)
+  else if (!controller_.manualStartup())
     append("Boot | IDLE | Motor commands locked\r\n");
   else
     append("Boot | IDLE\r\n");
 }
 
-void UsbConsole::manualNotice() {
-  // Two transitions at most, no periodic log. Report the selected speed,
-  // not a physical contact measurement. Machine clients get replies only.
-  if (!showManual_ || receiving_ || hasOutput()) return;
-  if (!controller_.manualStartup()) showManual_ = false;
-  const bool high = controller_.speedHigh();
-  if (controller_.busy() || (high == announcedHigh_ && controller_.fault() == None)) return;
+void UsbConsole::appendMotor(uint16_t channel) {
+  if (channel == 23) append("Rinser");
+  else if (channel <= kSauceCount) append("Sauce%u", channel);
+  else append("Milk%u", unsigned(channel - kSauceCount));
+}
+
+void UsbConsole::appendMeasurement(uint16_t weight, uint16_t elapsed, bool overload) {
+  if (overload) append(" | weight>999.0 g");
+  else if (weight != UINT16_MAX) append(" | weight=%u.%u g", weight / 10U, weight % 10U);
+  append(" | elapsed=%u.%u s", elapsed / 10U, elapsed % 10U);
+}
+
+void UsbConsole::eventNotice() {
+  Event e;
+  if (hasOutput() || !controller_.nextEvent(e)) return;
   length_ = sent_ = 0;
-  if (controller_.fault() != None)
-    append("FAULT %s | Manual HIGH blocked\r\n", errorName(controller_.fault()));
-  else
-    append("Manual speed=%s\r\n", high ? "HIGH" : "LOW");
-  announcedHigh_ = high;
+  if (e.missed) append("[event] Earlier events dropped | check status\r\n");
+  if (e.earlier) append("[event] Earlier | ");
+  const char* speed = e.high ? "HIGH" : "LOW";
+  if (e.kind == EventKind::ManualSpeed) {
+    append("Manual speed=%s\r\n", speed);
+    return;
+  }
+  if (!e.earlier) append("[event] ");
+  switch (e.kind) {
+    case EventKind::Taring: append("TARING"); break;
+    case EventKind::ZeroRetry: append("Checking zero again"); break;
+    case EventKind::TareReady: append("Tare ready"); break;
+    case EventKind::Slowdown: append("Motor off | switching to LOW"); break;
+    case EventKind::Extension: append("Timeout extension | up to %u s LOW",
+                                     unsigned(kDispenseExtraLowMs / 1000)); break;
+    case EventKind::Relay: append("Relay settling | speed=%s", speed); break;
+    case EventKind::Running: append("RUNNING | speed=%s", speed); break;
+    case EventKind::Cutoff: append("Cutoff | motor off | settling"); break;
+    case EventKind::Complete: append("Completed | IDLE"); break;
+    case EventKind::StartupFault:
+    case EventKind::Fault:
+      append("FAULT %s", errorName(e.error));
+      if (e.kind == EventKind::StartupFault) append(" | Manual HIGH blocked");
+      if (e.error == ScaleFault || e.error == OverLoad) {
+        append(" | %s scale", e.channel <= kSauceCount ? "Sauce" : "Milk");
+        if (e.error == ScaleFault) append(" %s", scaleIssueName(e.issue));
+      }
+      break;
+    case EventKind::Inputs:
+      append("%s | latched=%s", e.inputs ? "Alarm inputs changed" : "Alarm inputs inactive",
+             errorName(e.error));
+      break;
+    case EventKind::Modbus:
+      append("Modbus %s", commandName(e.opcode));
+      if (e.opcode == Abort) append(" | FAULT %s", errorName(e.error));
+      else if (e.error != None) append(" rejected | %s", errorName(e.error));
+      else append(e.opcode == Clear ? " | IDLE" : " accepted");
+      break;
+    case EventKind::Standby: append("Standby speed=LOW"); break;
+    case EventKind::ManualSpeed: break;
+  }
+  if (e.kind == EventKind::Inputs || e.kind == EventKind::Fault || e.kind == EventKind::StartupFault) {
+    if (e.inputs & MotorInput) append(" | motor fault input");
+    if (e.inputs & Leak1Input) append(" | leak sensor 1");
+    if (e.inputs & Leak2Input) append(" | leak sensor 2");
+  }
+  if (e.channel && (e.kind != EventKind::Modbus || e.error == None)) {
+    append(" | motor=");
+    appendMotor(e.channel);
+    if (e.kind != EventKind::Modbus) appendMeasurement(e.weightX10, e.elapsedX10, e.error == OverLoad);
+  }
+  append("\r\n");
 }
 
 void UsbConsole::operatorReply(const Command& c, const char* name, const char* prefix) {
@@ -1295,9 +1467,7 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
   }
   if (r[8] && c.opcode != Rinse) {
     append(phase == Phase::Idle ? " | last=" : " | motor=");
-    if (r[8] == 23) append("Rinser");
-    else if (r[8] <= kSauceCount) append("Sauce%u", r[8]);
-    else append("Milk%u", unsigned(r[8] - kSauceCount));
+    appendMotor(r[8]);
   }
   // The controller stores tenths. Render fixed-point decimals without AVR float printf.
   if (c.opcode == Dispense)
@@ -1307,9 +1477,7 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
     append(" | duration=%u.%u s", c.durationX10 / 10U, c.durationX10 % 10U);
     if (c.opcode == Trigger) append(" | speed=%s", c.flags ? "HIGH" : "LOW");
   } else if (r[8]) {
-    if (error == OverLoad) append(" | weight>999.0 g");
-    else if (pendingWeight_) append(" | weight=%u.%u g", r[4] / 10U, r[4] % 10U);
-    append(" | elapsed=%u.%u s", r[5] / 10U, r[5] % 10U);
+    appendMeasurement(pendingWeight_ ? r[4] : UINT16_MAX, r[5], error == OverLoad);
   }
   if (c.opcode == Status)
     append(" | Sauce scale=%s | Milk scale=%s", scaleStateName(pendingScales_[1]),
@@ -1325,10 +1493,14 @@ void UsbConsole::feed(char byte) {
   if (!canReceive()) return;
   expireLine();
   if (!receiving_ && byte != '\r' && byte != '\n') {
+    if (byte == '@') controller_.enableEvents(false);
     receiving_ = true;
     lineStarted_ = controller_.nowMs();
   }
-  if (byte == '\x18') sync_ = true;  // CAN invalidates even a partial line.
+  if (byte == '\x18') {
+    sync_ = true;  // CAN invalidates even a partial line.
+    controller_.enableEvents(false);
+  }
   if (line_.feed(byte)) {
     receiving_ = false;
     lineReady_ = true;
@@ -1336,7 +1508,7 @@ void UsbConsole::feed(char byte) {
 }
 void UsbConsole::service() {
   expireLine();
-  if (!lineReady_) { manualNotice(); return; }
+  if (!lineReady_) { eventNotice(); return; }
   const char* line = line_.line();
   const bool machine = sync_ || line[0] == '@';
   if (line[0] == '@') ++line;
@@ -1347,6 +1519,7 @@ void UsbConsole::service() {
   const bool beep = !line_.invalid() && singleWord(line, "beep");
   // Never wait for TX before ABORT, nor defer a conflicting start until idle.
   if (!executed_) {
+    if (!machine && (parsed || help || list || beep)) controller_.enableEvents(true);
     priorScaleFault_ = controller_.fault() == ScaleFault;
     const Error error = help || list ? None : beep ? controller_.testBeep() :
                         parsed ? controller_.execute(command) : BadArgs;
@@ -1356,7 +1529,6 @@ void UsbConsole::service() {
     pendingHigh_ = controller_.speedHigh();
     pendingExtraLow_ = controller_.extraLow();
     pendingWeight_ = controller_.hasWeight();
-    if (machine || !controller_.manualStartup()) showManual_ = false;
     executed_ = true;
   }
   if (hasOutput()) return;

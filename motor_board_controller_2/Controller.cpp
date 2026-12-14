@@ -65,7 +65,56 @@ void Buzzer::alarm(Error error) {
   }
 }
 
+void Controller::enableEvents(bool enabled) {
+  eventsEnabled_ = enabled;
+  if (!enabled) {
+    eventHead_ = eventCount_ = 0;
+    eventsMissed_ = false;
+  }
+  // A command reply takes priority over pending notices. Mark the older
+  // transitions so a delayed RUNNING line after abort cannot look like a restart.
+  earlierCount_ = eventCount_;
+}
+
+void Controller::report(EventKind kind, Error error, uint16_t opcode) {
+  if (!eventsEnabled_) return;
+  if (eventCount_ == kEventCount) {
+    // Keep the most recent transitions. Never wait on the USB reader.
+    eventsMissed_ = true;
+    eventHead_ = (eventHead_ + 1) % kEventCount;
+    if (earlierCount_) --earlierCount_;
+    --eventCount_;
+  }
+  Event& e = events_[(eventHead_ + eventCount_) % kEventCount];
+  ++eventCount_;
+  e.kind = kind;
+  e.inputs = confirmedInputs_;
+  e.high = railHigh_;
+  e.earlier = e.missed = false;
+  e.error = error;
+  e.issue = scaleIssue_;
+  e.opcode = opcode;
+  // An unrelated idle fault must not inherit the previous motor or weight.
+  e.channel = busy() ? channel_ : 0;
+  e.weightX10 = e.channel && hasWeight() ? weight_ : UINT16_MAX;
+  e.elapsedX10 = e.channel ? (hw_.nowMs() - startedAt_) / 100 : 0;
+}
+
+bool Controller::nextEvent(Event& event) {
+  if (!eventCount_) return false;
+  event = events_[eventHead_];
+  event.earlier = earlierCount_ != 0;
+  if (earlierCount_) --earlierCount_;
+  event.missed = eventsMissed_;
+  eventsMissed_ = false;
+  eventHead_ = (eventHead_ + 1) % kEventCount;
+  --eventCount_;
+  return true;
+}
+
 void Controller::begin() {
+  enableEvents(false);
+  confirmedInputs_ = 0;
   hw_.outputsOff();
   buzzer_.stop();
   phase_ = Phase::Idle;
@@ -102,6 +151,7 @@ void Controller::cancelStartup() {
 }
 
 void Controller::latch(Error error) {
+  const bool manual = startup_;
   cancelStartup();
   hw_.outputsOff();
   // Repeated fault samples must not restart the relay release timer.
@@ -109,13 +159,15 @@ void Controller::latch(Error error) {
     phaseAt_ = hw_.nowMs();
     elapsedMs_ = phaseAt_ - startedAt_;
   }
-  phase_ = Phase::Fault;
   if (fault_ == None) {
     fault_ = error;  // Preserve the first fault for status and clear.
     buzzer_.alarm(error);
+    // Abort already has an immediate USB reply or a Modbus command event.
+    if (error != Aborted) report(manual ? EventKind::StartupFault : EventKind::Fault, error);
   } else if (error == MotorFault || error == LeakFault) {
     buzzer_.alarm(error);
   }
+  phase_ = Phase::Fault;
 }
 
 bool Controller::FaultTimer::update(bool asserted, uint32_t now, uint32_t debounceMs) {
@@ -131,6 +183,14 @@ bool Controller::checkInputs() {
   const bool motor = motorFault_.update(input.motorFault, now, kMotorFaultDebounceMs);
   const bool leak1 = leak1_.update(input.leak1, now, kLeakDebounceMs);
   const bool leak2 = leak2_.update(input.leak2, now, kLeakDebounceMs);
+  const uint8_t confirmed = (motor ? MotorInput : 0) | (leak1 ? Leak1Input : 0) |
+                            (leak2 ? Leak2Input : 0);
+  if (confirmed != confirmedInputs_) {
+    confirmedInputs_ = confirmed;
+    // A subsequent leak can change the alarm while the first fault stays
+    // latched. Report each change, not each sample or repeated buzzer cycle.
+    if (fault_ != None) report(EventKind::Inputs, fault_);
+  }
   if (input.motorFault || input.leak1 || input.leak2) {
     // A pending input blocks new enables and clear immediately. Keep servicing
     // any existing operation and its deadlines until a fault is confirmed.
@@ -202,6 +262,13 @@ void Controller::scaleStatus(ScaleState (&states)[2]) {
 }
 
 Error Controller::execute(const Command& c, bool modbus) {
+  const Error result = executeCommand(c, modbus);
+  if (modbus && c.opcode != Status) report(EventKind::Modbus, result, c.opcode);
+  if (c.opcode == Dispense && result == None) report(EventKind::Taring);
+  return result;
+}
+
+Error Controller::executeCommand(const Command& c, bool modbus) {
   // ABORT must not service a due pending start first, even for a single pulse.
   if (c.opcode == Abort) {
     checkInputs();
@@ -304,6 +371,7 @@ bool Controller::deadline() {
     // Keep the original tare, cutoff, dose ID and elapsed clock. An existing
     // slowdown keeps its remaining rest. A running LOW motor stays on.
     if (desiredHigh_) switchRail(false, kDispenseSlowdownRestMs);
+    report(EventKind::Extension);
     // Bound the transition separately. Only actual LOW running uses the 3 s.
     limitMs_ += phase_ == Phase::Running ? kDispenseExtraLowMs : kTimedStartDeadlineMs;
   }
@@ -334,12 +402,14 @@ void Controller::switchRail(bool high, uint32_t motorOffMs) {
   motorOffMs_ = motorOffMs;
   phase_ = Phase::DeadTime;
   phaseAt_ = hw_.nowMs();
+  if (runStarted_) report(EventKind::Slowdown);
 }
 
 void Controller::finish() {
   hw_.outputsOff();
   phaseAt_ = hw_.nowMs();
   elapsedMs_ = phaseAt_ - startedAt_;
+  report(EventKind::Complete);
   phase_ = Phase::Idle;
   buzzer_.play(1, Buzzer::Short);
 }
@@ -361,12 +431,16 @@ bool Controller::pollScale(bool& fresh) {
   const ScaleState reply = hw_.readScale(scale_, sample);
   // A reply that *finishes* late must not renew either deadline.
   if (!checkInputs() || deadline()) return false;
+  if (reply == ScaleState::NoReply) return failScale(ScaleIssue::NoReply);
+  if (reply == ScaleState::InvalidReply) return failScale(ScaleIssue::InvalidReply);
+  if (reply == ScaleState::BusTimeout) return failScale(ScaleIssue::BusTimeout);
   if (reply != ScaleState::Online) return failScale(ScaleIssue::Read);
   if (sample.dose != dose_) return failScale(ScaleIssue::DoseMismatch);
   if (sample.weightX10 > kMaxTargetX10) return failScale(ScaleIssue::Measurement);
   tareAcknowledged_ = true;
   lastPoll_ = hw_.nowMs();
   if (sample.flags == 0 && phase_ == Phase::Taring && !haveSample_) return true;
+  if (sample.flags & scale_v2::Failure) return failScale(ScaleIssue::SensorFailure);
   // Older v2 Nanos already clamp negative weights to zero, but keep Under
   // set for the entire dose. Later positive weights and Hit are still valid.
   if ((sample.flags & ~(scale_v2::Hit | scale_v2::Under | scale_v2::Over)) != scale_v2::Valid)
@@ -384,6 +458,7 @@ bool Controller::pollScale(bool& fresh) {
     latch(OverLoad);
     return false;
   }
+  const bool firstSample = !haveSample_;
   haveSample_ = fresh = true;
   sampleNo_ = sample.number;
   sampleFlags_ = sample.flags;
@@ -396,17 +471,20 @@ bool Controller::pollScale(bool& fresh) {
       // Discard a pending start, even on the last relay-settling sample.
       // Keep the same tare, dose ID, freshness checks and original deadlines.
       zeros_ = 0;
+      if (firstSample || phase_ != Phase::Taring) report(EventKind::ZeroRetry);
       if (phase_ != Phase::Taring) {
         phase_ = Phase::Taring;
         phaseAt_ = lastPoll_;
       }
     } else if (phase_ == Phase::Taring && ++zeros_ >= kTareZeroSamples) {
       switchRail(slowAt_ != 0);
+      report(EventKind::TareReady);
     }
   } else if (phase_ != Phase::Finishing && hit) {
     hw_.outputsOff();
     phase_ = Phase::Finishing;
     phaseAt_ = hw_.nowMs();
+    report(EventKind::Cutoff);
   } else if (phase_ == Phase::Running && desiredHigh_ && weight_ >= slowAt_) {
     switchRail(false, kDispenseSlowdownRestMs);
   }
@@ -422,17 +500,24 @@ void Controller::tick(bool allowScaleIo) {
     if (age >= kManualHighEndMs) {
       const bool wasHigh = railHigh_;
       cancelStartup();
-      if (wasHigh) buzzer_.play(1, Buzzer::Long);
+      if (wasHigh) {
+        buzzer_.play(1, Buzzer::Long);
+        report(EventKind::ManualSpeed);
+      }
     } else if (allowScaleIo && !railHigh_ && qualified_) {
       selectRail(true);
       buzzer_.play(2, Buzzer::Short);
+      report(EventKind::ManualSpeed);
     }
     return;
   }
   // Return manual controls to LOW after a commanded HIGH run. Never override
   // the normal relay sequencing of a start or the 500 ms dispensing rest.
   if ((!busy() || phase_ == Phase::Taring) && railHigh_ &&
-      hw_.nowMs() - phaseAt_ >= kMotorOffBeforeRelayMs) selectRail(false);
+      hw_.nowMs() - phaseAt_ >= kMotorOffBeforeRelayMs) {
+    selectRail(false);
+    if (!busy()) report(EventKind::Standby);
+  }
   if (!busy() || deadline()) {
     if (allowScaleIo) releaseScale();
     return;
@@ -454,6 +539,7 @@ void Controller::tick(bool allowScaleIo) {
         selectRail(desiredHigh_);
         phase_ = Phase::RelaySettle;
         phaseAt_ = now;
+        report(EventKind::Relay);
       }
       break;
     case Phase::RelaySettle:
@@ -466,6 +552,7 @@ void Controller::tick(bool allowScaleIo) {
         phase_ = Phase::Running;
         runAt_ = now;
         if (extraLow_) limitMs_ = now - startedAt_ + kDispenseExtraLowMs;
+        report(EventKind::Running);
       }
       break;
     case Phase::Finishing:

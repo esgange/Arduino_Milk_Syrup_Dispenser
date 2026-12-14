@@ -116,6 +116,20 @@ class UsbClientTests(unittest.TestCase):
         self.assertFalse(client.ready)
         self.assertEqual(port.script, [])
 
+    def test_event_already_transmitting_during_sync_is_not_an_acknowledgement(self):
+        client, port, _, messages = self.rig([
+            (b"\x18\n", b"[event] FAULT MotorFault | motor fault input\r\n" +
+             reply("invalid", error=6, prefix="@")),
+            (b"@status\n", reply(error=2, status=2, phase=6)),
+            (b"@status\n", b"[event] unexpected after sync\r\n"),
+        ], connected=False)
+        self.assertEqual(client.connect()["error"], 2)
+        self.assertTrue(any("[event] FAULT MotorFault" in line for line in messages))
+        with self.assertRaises(SessionError):
+            client.command(parse_request("status"))
+        self.assertFalse(client.ready)
+        self.assertFalse(port.script)
+
     def test_beep_uses_one_usb_request_and_no_run_or_status_poll(self):
         client, port, _, messages = self.rig([
             (b"\x18\n", reply("invalid", error=6, prefix="@")),

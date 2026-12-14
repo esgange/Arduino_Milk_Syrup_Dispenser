@@ -103,11 +103,13 @@ void testTimeoutLow() {
   assert(dose && pins[5] && pins[23]);
   nano::grams = 210; step(3000);
   assert(controller.extraLow() && !pins[5] && pins[23] && !pins[A4]);
+  assert(Serial.output.find("[event] Timeout extension | up to 3 s LOW | motor=Sauce4") != std::string::npos);
   step(600);
   assert(pins[5] && !pins[23] && nano::g_dose == dose && controller.weight() == 600);
   assert(Wire.writes[1] == writes + 1 && !Wire.writes[0] && controller.nextId() == next);
   nano::grams = 250; step(1000);
   assert(!pins[5] && controller.phase() == Phase::Idle && controller.weight() == 1000);
+  assert(Serial.output.find("[event] Completed | IDLE | motor=Sauce4 | weight=100.0 g") != std::string::npos);
   assert(!nano::g_dose && Wire.writes[1] == writes + 2 && starts == before + 2);
   clear();
 
@@ -116,6 +118,7 @@ void testTimeoutLow() {
   step(10);
   assert(controller.fault() == Timeout && !pins[5] && pins[A4] && !nano::g_dose);
   step(5000); assert(!pins[5] && starts == before + 3 && controller.fault() == Timeout);
+  assert(Serial.output.find("[event] FAULT Timeout | motor=Sauce4 | weight=0.0 g") != std::string::npos);
   clear();
 }
 void testDisplayAndDispense() {
@@ -212,6 +215,7 @@ int main() {
   testTimeoutLow();
   testDisplayAndDispense();
   start(); Wire.corrupt = true; step(100); checkStopped(); Wire.corrupt = false; clear();
+  assert(Serial.output.find("[event] FAULT ScaleFault | Sauce scale invalid reply | motor=Sauce15") != std::string::npos);
   start(); Wire.legacy = true; step(100); checkStopped(); Wire.legacy = false; clear();
   nano::enterCal();
   Serial.send("dispense Sauce15 100 50 50 10\n"); step(200);
@@ -235,6 +239,8 @@ int main() {
   wet1 = false; wet2 = true; step(3000);
   assert(pins[49] && controller.fault() == None);
   step(1); assert(!pins[49] && controller.fault() == LeakFault && pins[A4]);
+  step(20);
+  assert(Serial.output.find("[event] FAULT LeakFault | leak sensor 2 | motor=Rinser") != std::string::npos);
   wet2 = false; step(501); clear();
   motorFaultInput = true; step(1000);
   assert(controller.fault() == None);

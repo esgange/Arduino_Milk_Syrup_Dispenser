@@ -223,7 +223,10 @@ Overlong lines, control characters and malformed numbers are rejected.
 A received `abort` still executes while the previous reply drains.
 
 Serial Monitor displays short replies such as `rinse accepted | duration=1.0 s`.
-Poll `status` to check progress, completion or a latched fault. An accepted
+It automatically prints [events](USB_TESTING.md#live-events) when a run changes
+state, a fault latches or a confirmed alarm input changes. These messages
+also cover runs started by the Modbus master. Use `status` at any time to
+check the current state or a fault that happened before you connected. An accepted
 command or a reset alone cannot confirm delivery. Weight is the most recent
 sample from the dose. When idle or faulted, USB `status` checks each scale over I²C
 without requesting a tare. For example, `IDLE | speed=LOW | Sauce scale=online | Milk scale=no reply`
@@ -233,7 +236,8 @@ dose, `status` uses only the selected scale’s existing feedback. The Modbus
 status registers and polling behavior are unchanged.
 
 For scripts, prefix each command with `@` to get the structured USB v2
-reply, for example `@status`. The [Python console](../tools/dispenser_usb.py)
+reply, for example `@status`. Structured requests silence automatic messages
+until the next valid plain command or reset. The [Python console](../tools/dispenser_usb.py)
 detects the format automatically. See the [USB guide](USB_TESTING.md) for
 examples, reset detection and command ordering.
 

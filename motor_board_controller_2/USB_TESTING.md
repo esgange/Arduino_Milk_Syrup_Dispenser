@@ -65,7 +65,7 @@ A parallel button can still run a motor. A new run takes over the speed.
 at boot keeps speed LOW. The boot line can show `Boot | IDLE` while a
 fault is pending. After 1 s of continuous motor fault or 3 s on either
 individual leak sensor, expect a fault such as
-`FAULT LeakFault | Manual HIGH blocked`. A new start during qualification
+`[event] FAULT LeakFault | Manual HIGH blocked | leak sensor 1`. A new start during qualification
 returns `NotReady`. Use `status` to check the current latched fault.
 
 The reset button, a power interruption that restarts the board and a
@@ -97,7 +97,7 @@ For example, `dispense Sauce4 100 90 98 20` and
 `dispense Sauce4 100.0 90.0 98.0 20.0` represent the same request.
 Send one command only. The acceptance reply should read
 `dispense accepted | motor=Sauce4 | target=100.0 g | timeout=20.0 s`.
-Use `status` to check completion.
+Look for the automatic completion or fault message. Use `status` to check the current state.
 
 | Example reply | Meaning |
 | --- | --- |
@@ -163,20 +163,60 @@ No command is needed. The elapsed time includes the entire dose. If cutoff
 is still missing at the end, expect `FAULT Timeout` and four short beeps.
 Inspect delivery before clearing. Trigger and rinse timing are unchanged.
 
-The Mega reuses a fixed 640-byte reply buffer and holds at most one further
-complete line. It emits no periodic log. The two startup speed notices
-appear only when the selected speed changes during manual startup.
-Neither board stores an expanding log. The Python console prints to the
-terminal without creating files. Limit retention in any external recorder.
+### Live events
+
+Open Serial Monitor at **115200 baud**. Each new event prints automatically,
+including events from Modbus operations. For example, a Sauce4 dispense
+that loses scale communication while running might show these lines.
+
+```text
+[event] TARING | motor=Sauce4 | elapsed=0.0 s
+[event] Tare ready | motor=Sauce4 | weight=0.0 g | elapsed=0.5 s
+[event] Relay settling | speed=HIGH | motor=Sauce4 | weight=0.0 g | elapsed=0.6 s
+[event] RUNNING | speed=HIGH | motor=Sauce4 | weight=0.0 g | elapsed=0.7 s
+[event] FAULT ScaleFault | Sauce scale no reply | motor=Sauce4 | weight=32.1 g | elapsed=3.2 s
+```
+
+The weight on a communication fault is the last valid sample. A successful
+run shows cutoff, settling and `Completed | IDLE`. Zero checks, the slowdown
+pause, timeout extension, return to standby, and Modbus command results also
+produce messages. Plain USB commands such as `abort` and `clear` have their
+own immediate replies. The parallel motor buttons have no feedback to
+the Mega, so the monitor cannot report individual button presses.
+
+A motor or leak fault prints once after debounce. Later changes identify
+the confirmed inputs, including leak sensor 1 or 2, and preserve the first
+latched fault. For example, if the motor alarm sounds first, then sensor 2
+trips, and both inputs subsequently recover, the monitor shows
+
+```text
+[event] FAULT MotorFault | motor fault input
+[event] Alarm inputs changed | latched=MotorFault | motor fault input | leak sensor 2
+[event] Alarm inputs inactive | latched=MotorFault
+```
+
+Repeated alarm beeps, unchanged weight samples and routine Modbus status polls
+produce no extra lines. An inactive input does not clear the fault. Type
+`status` if you connected after an alarm. The scale also has its own short
+tare beep. The Mega reports tare readiness from the scale measurements.
+
+The Mega reuses a 640-byte output buffer and queues up to 16 event snapshots
+in RAM. Commands take priority. A delayed message marked `Earlier` happened
+before the latest command. If the queue fills, the Mega keeps the newest
+events and warns `Earlier events dropped | check status`. The controller
+never waits for the terminal to read a message. Neither board keeps a
+growing log. Limit retention in any external recorder.
 
 ### Structured replies for software
 
 Prefix each command with `@`, for example `@status`. These requests use
 the USB v2 `kind=reply` fields. `@status` adds `sauce_scale` and `milk_scale`
 with underscores in multiword values. `@help` and `@list` print their
-guide before the structured acknowledgement. Once a machine request arrives the console
-suppresses any remaining startup notices. Bare commands still return short
-operator replies. A new `Boot |` line always marks a fresh session.
+guide before the structured acknowledgement. The first `@` request or client
+synchronization discards queued notices and suppresses automatic messages.
+A line already transmitting finishes first. A valid plain command such as
+`status` restores live events. Machine clients should keep polling for
+completion. A new `Boot |` line always marks a fresh session.
 
 | USB v2 field | Meaning |
 | --- | --- |

@@ -947,6 +947,120 @@ static void testTimedStartDeadline() {
   late.advance(999); assert(late.hw.active == 23);
   late.advance(1); assert(!late.hw.active && late.c.fault() == None);
 }
+// The production loop calls service even with an empty USB RX buffer.
+static std::string notices(UsbConsole& usb) {
+  std::string result;
+  for (int i = 0; i <= 16; ++i) {
+    usb.service();
+    if (!usb.hasOutput()) return result;
+    const auto line = drainUsb(usb);
+    assert(line.size() < 640 && line.substr(line.size() - 2) == "\r\n");
+    result += line;
+  }
+  assert(false);  // No periodic reprint or unbounded queue.
+  return result;
+}
+static void testUsbDispenseEvents() {
+  Rig r(true, UINT32_MAX - 4000); UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
+  feedUsb(usb, "dispense Sauce4 100 90 98 20\n");
+  assert(drainUsb(usb).find("dispense accepted") == 0);
+  assert(notices(usb) == "[event] TARING | motor=Sauce4 | elapsed=0.0 s\r\n");
+  r.advance(3100); assert(notices(usb).find("[event] Tare ready") == 0);
+  r.hw.sample.weightX10 = 3; r.advance(150);
+  assert(notices(usb) == "[event] Checking zero again | motor=Sauce4 | weight=0.3 g | elapsed=3.1 s\r\n");
+  r.hw.sample.weightX10 = 0; r.advance(300);
+  const auto running = notices(usb);
+  assert(running.find("Tare ready") < running.find("Relay settling | speed=HIGH"));
+  assert(running.find("Relay settling | speed=HIGH") < running.find("RUNNING | speed=HIGH"));
+  assert(r.hw.active == 4);
+  r.hw.sample.weightX10 = 230; r.advance(5000);
+  assert(notices(usb).empty());  // Changing readings do not stream.
+  r.hw.sample.weightX10 = 901; r.advance(600);
+  r.hw.sample.weightX10 = 1000; r.advance(50);
+  r.hw.sample.weightX10 = 1002; r.advance(500);
+  // The queued measurements must describe their own transitions.
+  const auto finished = notices(usb);
+  const auto slow = finished.find("Motor off | switching to LOW | motor=Sauce4 | weight=90.1 g");
+  const auto low = finished.find("RUNNING | speed=LOW | motor=Sauce4 | weight=90.1 g");
+  const auto cutoff = finished.find("Cutoff | motor off | settling | motor=Sauce4 | weight=100.0 g");
+  const auto done = finished.find("Completed | IDLE | motor=Sauce4 | weight=100.2 g");
+  assert(slow < low && low < cutoff && cutoff < done && done != std::string::npos);
+  assert(r.hw.saves == 1 && r.hw.starts == 2 && !r.hw.probes[0] && !r.hw.probes[1]);
+  r.advance(60000); assert(notices(usb).empty());
+  r.hw.sample.weightX10 = 0;
+  feedUsb(usb, "dispense Milk1 100 0 50 4\n"); drainUsb(usb);
+  r.advance(4000); assert(notices(usb).find("Timeout extension | up to 3 s LOW") != std::string::npos);
+  r.advance(3000);
+  assert(notices(usb) == "[event] FAULT Timeout | motor=Milk1 | weight=0.0 g | elapsed=7.0 s\r\n");
+}
+static void testUsbFaultEvents() {
+  Rig r; UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
+  r.advance(20000); drainUsb(usb); notices(usb);
+  r.hw.input.motorFault = true; r.c.tick(); r.advance(999);
+  assert(notices(usb).empty());
+  r.advance(1, false);
+  assert(notices(usb) == "[event] FAULT MotorFault | motor fault input\r\n");
+  r.advance(30000); assert(notices(usb).empty());
+  r.hw.input.leak2 = true; r.c.tick(); r.advance(3000);
+  assert(notices(usb) == "[event] Alarm inputs changed | latched=MotorFault | motor fault input | leak sensor 2\r\n");
+  r.advance(30000); assert(notices(usb).empty() && r.c.fault() == MotorFault);
+  r.hw.input = {}; r.advance(501);
+  assert(notices(usb) == "[event] Alarm inputs inactive | latched=MotorFault\r\n");
+  feedUsb(usb, "clear\n"); assert(drainUsb(usb) == "Cleared | IDLE\r\n" && notices(usb).empty());
+  for (int i = 0; i < 4; ++i) {
+    Rig fail; UsbConsole debug(fail.c); debug.begin(); drainUsb(debug);
+    startDispense(fail);
+    fail.hw.sample.weightX10 = 123; fail.advance(50); notices(debug);
+    if (i == 0) fail.hw.readOk = false;
+    if (i == 1) fail.hw.frozen = true;
+    if (i == 2) fail.hw.sample.flags = scale_v2::Failure;
+    if (i == 3) fail.hw.sample.flags |= scale_v2::Over | scale_v2::Hit;
+    fail.advance(1000);
+    const auto fault = notices(debug);
+    const char* why[] = {"ScaleFault | Milk scale no reply", "ScaleFault | Milk scale stale reading",
+                         "ScaleFault | Milk scale sensor fault", "OverLoad | Milk scale"};
+    assert(fault.find(std::string("[event] FAULT ") + why[i] + " | motor=Milk1") == 0);
+    assert(fault.find(i == 3 ? "weight>999.0 g" : "weight=12.3 g") != std::string::npos);
+    assert(!fail.hw.active && notices(debug).empty());
+  }
+}
+static void testUsbEventTraffic() {
+  Rig r; UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
+  uint8_t out[27];
+  assert(transact(r, frame({Trigger,1,11,30,0}), out) == 27);
+  r.advance(150);
+  assert(notices(usb).find("[event] Modbus trigger accepted | motor=Milk1") == 0);
+  for (int i = 0; i < 100; ++i) assert(transact(r, frame({Status,0}), out) == 27);
+  assert(notices(usb).empty());
+  assert(transact(r, frame({Abort,0}), out) == 27 && !r.hw.active);
+  assert(transact(r, frame({Clear,0}), out) == 27);
+  assert(notices(usb) == "[event] Modbus abort | FAULT Aborted\r\n[event] Modbus clear | IDLE\r\n");
+  feedUsb(usb, "rinse 30\n"); drainUsb(usb);
+  r.advance(100); usb.service(); assert(usb.hasOutput());
+  r.advance(50); assert(r.hw.active == 23);
+  feedUsb(usb, "abort\n"); assert(!r.hw.active && r.c.fault() == Aborted);
+  assert(drainUsb(usb).find("[event] Relay settling") == 0);
+  usb.service(); assert(drainUsb(usb).find("FAULT Aborted") == 0);
+  assert(notices(usb).find("[event] Earlier | RUNNING | speed=HIGH | motor=Rinser") == 0);
+  r.advance(100);  // Standby notice is still unsent when the machine takes over.
+  feedUsb(usb, "@clear\n"); drainUsb(usb);
+  feedUsb(usb, "@trigger s2 1\n"); drainUsb(usb); r.advance(2000);
+  assert(notices(usb).empty());
+  feedUsb(usb, "status\n"); drainUsb(usb);
+  // A partial human command cannot hide an unrelated asynchronous fault.
+  feedUsb(usb, "sta"); r.c.linkFault();
+  assert(notices(usb) == "[event] FAULT LinkFault\r\n");
+  feedUsb(usb, "tus\n"); assert(drainUsb(usb).find("FAULT LinkFault") == 0);
+  feedUsb(usb, "clear\n"); drainUsb(usb);
+  for (unsigned i = 0; i < 100; ++i) {
+    assert(r.c.execute(trigger(11, 1)) == None); r.advance(250);
+  }
+  r.c.linkFault();
+  const auto burst = notices(usb);
+  assert(burst.find("[event] Earlier events dropped | check status\r\n") == 0);
+  assert(burst.find("[event] FAULT LinkFault\r\n") != std::string::npos);
+  assert(!r.hw.active && notices(usb).empty());
+}
 static void testBoundedUsbOutput() {
   Rig r; UsbConsole usb(r.c); usb.begin();
   const std::string boot = drainUsb(usb);
@@ -1031,7 +1145,7 @@ static void testUsbHelpFaultsAndInvalid() {
   Rig r; UsbConsole usb(r.c); usb.begin();
   const auto boot = drainUsb(usb);
   assert(boot.find("<motor> = Sauce1..15 or Milk1..7\r\n") != std::string::npos);
-  assert(boot.find("For g, % and s, 20 = 20.0. Check status for completion.") != std::string::npos);
+  assert(boot.find("For g, % and s, 20 = 20.0. Events print automatically.") != std::string::npos);
   assert(boot.find("Boot | IDLE\r\n") != std::string::npos);
   assert(boot.find("kind=") == std::string::npos);
   assert(!r.hw.starts && r.hw.relays == 1 && r.hw.high && !r.hw.armedTarget && !r.c.busy());
@@ -1121,7 +1235,7 @@ static void testResetAndOperatorConsole() {
   assert(drainUsb(warning).find("Boot | IDLE\r\n") != std::string::npos);
   wet.now = 500; blocked.tick(); assert(!wet.high && !wet.active);
   wet.now = 3000; blocked.tick(); warning.service();
-  assert(drainUsb(warning) == "FAULT LeakFault | Manual HIGH blocked\r\n");
+  assert(drainUsb(warning) == "[event] FAULT LeakFault | Manual HIGH blocked | leak sensor 1\r\n");
 }
 static void testScaleStatusAndReadyStart() {
   for (const char* s : {"dispense sauce4 100 90 98 20\n", "dispense sauce4 100.0 90.0 98.0 20.0\n"}) {
@@ -1467,10 +1581,20 @@ static void stressDose(Rig& r, uint32_t index) {
 }
 static void testStress() {
   Rig r;
+  r.c.enableEvents(true);
+  const EventKind expected[] = {EventKind::Taring, EventKind::TareReady, EventKind::Relay,
+                                EventKind::Running, EventKind::Slowdown, EventKind::Relay,
+                                EventKind::Running, EventKind::Cutoff, EventKind::Complete};
   unsigned wraps = 0;
   for (uint32_t i = 0; i < 1000000; ++i) {
     const uint32_t before = r.hw.now;
     stressDose(r, i);
+    Event event;
+    for (auto kind : expected) {
+      assert(r.c.nextEvent(event) && event.kind == kind && !event.missed && !event.earlier);
+      assert(event.channel == 1 + i % 22);
+    }
+    assert(!r.c.nextEvent(event));
     r.hw.now += 50; r.c.tick();
     assert(!r.hw.sounding);
     r.hw.now += 5550;
@@ -1484,7 +1608,7 @@ static void testStress() {
     Rig wrap(true, UINT32_MAX - 500 - offset);
     stressDose(wrap, offset);
   }
-  puts("PASS: 1,000,000 doses, 115.74 simulated days, two wraps and 4,401 rollover positions");
+  puts("PASS: 1,000,000 doses, 9,000,000 events, 115.74 simulated days, two wraps and 4,401 rollover positions");
 }
 int main(int argc, char** argv) {
   if (argc == 2 && !strcmp(argv[1], "--stress")) { testStress(); return 0; }
@@ -1496,8 +1620,9 @@ int main(int argc, char** argv) {
   testManualStartupWindow(); testManualCommandHandoff(); testManualLowAfterRun();
   testBuzzerStartupAndUsb(); testBuzzerRunsAndStops(); testBuzzerRepeatingAlarms();
   testTimedStartDeadline(); testBoundedUsbOutput();
+  testUsbDispenseEvents(); testUsbFaultEvents(); testUsbEventTraffic();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
   testResetAndOperatorConsole(); testZeroRetry(); testFreshSamples(); testOverLoad();
   testTransactions(); testLongUptimeAndFragments(); testJournal();
-  puts("PASS: 34 test groups, including automatic LOW timeout, overload, zero retries, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
+  puts("PASS: 37 test groups, including live events, automatic LOW timeout, overload, zero retries, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
 }

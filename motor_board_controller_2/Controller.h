@@ -36,8 +36,25 @@ enum class ScaleState : uint8_t {
   Waiting, Taring, Ready
 };
 enum class ScaleIssue : uint8_t {
-  None, TareRequest, TareTimeout, Read, DoseMismatch, Measurement, Stale, PreStartCutoff
+  None, TareRequest, TareTimeout, Read, DoseMismatch, Measurement, Stale, PreStartCutoff,
+  NoReply, InvalidReply, BusTimeout, SensorFailure
 };
+
+// Capture transitions at their source, including those that happen while a
+// previous serial reply is draining. Formatting belongs to the USB console.
+enum class EventKind : uint8_t {
+  ManualSpeed, Taring, ZeroRetry, TareReady, Slowdown, Extension, Relay, Running,
+  Cutoff, Complete, Fault, StartupFault, Inputs, Modbus, Standby
+};
+struct Event {
+  EventKind kind;
+  uint8_t channel, inputs;
+  bool high, missed, earlier;
+  Error error;
+  ScaleIssue issue;
+  uint16_t weightX10, elapsedX10, opcode;
+};
+enum InputMask : uint8_t { MotorInput = 1, Leak1Input = 2, Leak2Input = 4 };
 class Hardware {
  public:
   virtual ~Hardware() {}
@@ -82,6 +99,8 @@ class Controller {
       : hw_(hardware), buzzer_(hardware), commissioned_(commissioned) {}
   void begin();
   void tick(bool allowScaleIo = true);
+  void enableEvents(bool enabled);
+  bool nextEvent(Event& event);
   Error testBeep();  // USB only, never a Modbus start.
   void scaleStatus(ScaleState (&states)[2]);
   ScaleIssue scaleIssue() const { return scaleIssue_; }
@@ -117,6 +136,13 @@ class Controller {
     bool update(bool asserted, uint32_t now, uint32_t debounceMs);
   };
   FaultTimer motorFault_, leak1_, leak2_;
+  uint8_t confirmedInputs_ = 0;
+  static constexpr uint8_t kEventCount = 16;
+  Event events_[kEventCount];
+  uint8_t eventHead_ = 0, eventCount_ = 0, earlierCount_ = 0;
+  bool eventsEnabled_ = false, eventsMissed_ = false;
+  void report(EventKind kind, Error error = None, uint16_t opcode = 0);
+  Error executeCommand(const Command& command, bool modbus);
   uint16_t nextId_ = 1, lastModbusId_ = 0, dose_ = 0, sampleNo_ = 0;
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
