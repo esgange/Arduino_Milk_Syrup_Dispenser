@@ -1,5 +1,24 @@
 # Mega serial reference · 14 December 2026
 
+## Repeat upload at 15:25
+
+At 15:25 Dubai time on 14 December 2026 the Mega 2560 received the same
+`4249617` image again with motor power off and controls idle. All 23,854
+firmware bytes matched before and after the write. The programmer verified
+all 4,096 EEPROM bytes against the new backup. Only the Mega was flashed.
+
+Both `status` checks showed Sauce online. Milk had answered at 15:21 but
+returned zero bytes at `0x2A` on both checks after the repeat upload.
+The cause is unconfirmed. No motor command was sent.
+
+```text
+IDLE | speed=HIGH | Sauce scale=online | Milk scale=no reply
+IDLE | speed=LOW | Sauce scale=online | Milk scale=no reply
+```
+
+Local logs and the EEPROM backup are in
+`.tools/backups/mega-reflash-20261214-6dLiRJ/`.
+
 ## Zero check retries and overload detection
 
 At 15:21 Dubai time on 14 December 2026 the Mega 2560 received
