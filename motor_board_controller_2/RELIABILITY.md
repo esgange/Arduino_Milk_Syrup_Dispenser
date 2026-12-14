@@ -4,8 +4,10 @@
 The 500 g calibration procedure is unchanged. Each `dispense` uses its
 requested target and its own timeout of 1–600 seconds. USB accepts whole
 seconds or tenths. The Modbus `timeout_s` register uses whole seconds.
-The timeout includes tare, the speed change and final settling. There
-is no additional cup capacity setting or per-recipe timeout.
+The timer begins at acceptance and includes tare and relay delays.
+A running dose can take [up to 3 additional seconds at LOW](README.md#dispense-timeout).
+Allow up to 1 second for the transition and 500 ms for motor-off settling
+after cutoff. There is no additional cup capacity setting or per-recipe timeout.
 
 ## Prepare the boards
 
@@ -47,10 +49,11 @@ is no additional cup capacity setting or per-recipe timeout.
 | --- | --- |
 | Tare pending | Motors stay off. A reading above 0.2 g but below cutoff before the motor starts resets the three-reading check, including during relay settling. The original tare stays in effect. The 5 s tare deadline and command timeout continue to run. |
 | Cutoff reached before motor start | A target hit from the Nano or weight at or above the cutoff stops the command with ScaleFault. The Mega keeps the motor off. |
-| Negative weight | A fresh negative average counts as 0.0 g, including after tare. A sustained negative reading can keep a dispense running until the command timeout. |
+| Negative weight | A fresh negative average counts as 0.0 g, including after tare. A sustained negative reading can keep a dose running through the LOW extension. |
 | Over 999.0 g after tare | The Nano reports over-range. The Mega stops its outputs and latches `OverLoad` (status 10, error 14) even during final settling. Check the actual contents before clearing. |
 | Lost or invalid feedback | A bad frame, wrong dose ID, unhealthy sensor or frozen counter causes ScaleFault. A new measurement is required for both the initial start and LOW restart. A stable weight is valid when the sample counter advances. |
 | HIGH to LOW | The motor stays off for 500 ms before switching the relay, then at least 50 ms for the relay to settle. Reaching cutoff during the rest prevents restart. |
+| Dispense timer expires | A healthy dose that has already started gets one automatic LOW extension. The same tare and transaction remain active. If the pump cannot start LOW within 1 s or still has not reached cutoff after 3 s at LOW, the Mega stops and latches `Timeout`. The master only polls. |
 | Scale button during a dose | Local tare and calibration are locked until cancellation or 1 s without polls. The [scale protocol](../dispenser_slave_scale_feedback/README.md) reports sensor faults and preserves the target hit across reads. |
 | Late or incomplete commands | A pending trigger or rinse expires at 1 s. An incomplete USB line expires at 2 s and is discarded through its delimiter. A saturated Mega receive ring or 50 ms RS-485 transmit stall latches LinkFault. |
 | Repeated Modbus start | The Mega requires the next ID from 0x010B. USB starts also advance it. Check 0x010C on every completion poll. IDs wrap from 65535 to 1. Discard old queued requests on restart and never replay a saved command. |

@@ -29,6 +29,7 @@ class UsbConsole {
   char output_[640] = {};
   size_t length_ = 0, sent_ = 0;
   bool sync_ = false, pendingHigh_ = false, pendingWeight_ = false;
+  bool pendingExtraLow_ = false;
   bool showManual_ = false, announcedHigh_ = false;
   void append(const char* format, ...);
   void manualNotice();

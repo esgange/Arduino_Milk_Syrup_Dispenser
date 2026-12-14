@@ -195,6 +195,7 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
       case Phase::Fault: state = "FAULT"; break;
     }
     append("%s | speed=%s", state, pendingHigh_ ? "HIGH" : "LOW");
+    if (pendingExtraLow_) append(" | timeout extension");
     if (!r[10]) append(" | locked");
   }
   if (r[8] && c.opcode != Rinse) {
@@ -258,6 +259,7 @@ void UsbConsole::service() {
     pendingIssue_ = controller_.scaleIssue();
     controller_.result(error, 0, pendingResult_);
     pendingHigh_ = controller_.speedHigh();
+    pendingExtraLow_ = controller_.extraLow();
     pendingWeight_ = controller_.hasWeight();
     if (machine || !controller_.manualStartup()) showManual_ = false;
     executed_ = true;

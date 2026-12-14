@@ -46,6 +46,9 @@ static_assert(kDispenseSlowdownRestMs >= kMotorOffBeforeRelayMs,
 constexpr uint32_t kRelaySettleMs = 50;
 // A delayed trigger/rinse must not hold the manual rail HIGH indefinitely.
 constexpr uint32_t kTimedStartDeadlineMs = 1000;
+constexpr uint32_t kDispenseExtraLowMs = 3000;  // Once per dose, counted while running LOW.
+static_assert(kDispenseSlowdownRestMs + kRelaySettleMs < kTimedStartDeadlineMs,
+              "Timeout slowdown must leave time for a fresh sample");
 static_assert(kMotorOffBeforeRelayMs + kRelaySettleMs < kTimedStartDeadlineMs,
               "Timed starts need time for relay sequencing");
 constexpr uint32_t kMotorFaultDebounceMs = 1000;
@@ -135,7 +138,7 @@ struct Command {
   uint16_t targetX10 = 0;
   uint16_t slowPctX10 = 0;
   uint16_t softPctX10 = 0;
-  uint16_t timeoutX10 = 0;  // Total dispense timeout in tenths of a second.
+  uint16_t timeoutX10 = 0;  // Dispense timeout before the one LOW extension, in tenths.
   uint16_t durationX10 = 0;
   uint16_t flags = 0;
 };
@@ -210,6 +213,7 @@ class Controller {
   uint8_t channel() const { return channel_; }
   uint16_t weight() const { return weight_; }
   bool speedHigh() const { return railHigh_; }
+  bool extraLow() const { return extraLow_ && busy() && phase_ != Phase::Finishing; }
   bool manualStartup() const { return startup_; }
   bool hasWeight() const { return started_ && operation_ == Dispense && haveSample_; }
  private:
@@ -233,6 +237,7 @@ class Controller {
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
   bool runStarted_ = false, haveSample_ = false, scaleArmed_ = false;
+  bool extraLow_ = false;
   bool tareAcknowledged_ = false;
   ScaleIssue scaleIssue_ = ScaleIssue::None;
   bool orphanDose_[2] = {};
@@ -381,6 +386,7 @@ class UsbConsole {
   char output_[640] = {};
   size_t length_ = 0, sent_ = 0;
   bool sync_ = false, pendingHigh_ = false, pendingWeight_ = false;
+  bool pendingExtraLow_ = false;
   bool showManual_ = false, announcedHigh_ = false;
   void append(const char* format, ...);
   void manualNotice();
@@ -462,7 +468,7 @@ void Controller::begin() {
   phase_ = Phase::Idle;
   fault_ = None;
   healthy_ = qualified_ = false;
-  started_ = runStarted_ = haveSample_ = scaleArmed_ = false;
+  started_ = runStarted_ = haveSample_ = scaleArmed_ = extraLow_ = false;
   tareAcknowledged_ = false;
   scaleIssue_ = ScaleIssue::None;
   orphanDose_[0] = orphanDose_[1] = false;
@@ -654,7 +660,7 @@ Error Controller::execute(const Command& c, bool modbus) {
   weight_ = 0;
   zeros_ = 0;
   started_ = true;
-  runStarted_ = false;
+  runStarted_ = extraLow_ = false;
   elapsedMs_ = 0;
   startedAt_ = acceptedAt;
   lastPoll_ = phaseAt_ = hw_.nowMs();
@@ -684,9 +690,19 @@ Error Controller::execute(const Command& c, bool modbus) {
 
 bool Controller::deadline() {
   const uint32_t now = hw_.nowMs();
-  if (operation_ == Dispense && now - startedAt_ >= limitMs_) {
-    latch(Timeout);
-    return true;
+  // Once cutoff has stopped the pump, finish settling even across a deadline.
+  // All feedback and physical fault checks still apply during settling.
+  if (operation_ == Dispense && phase_ != Phase::Finishing && now - startedAt_ >= limitMs_) {
+    if (!runStarted_ || !qualified_ || extraLow_) {
+      latch(Timeout);
+      return true;
+    }
+    extraLow_ = true;
+    // Keep the original tare, cutoff, dose ID and elapsed clock. An existing
+    // slowdown keeps its remaining rest. A running LOW motor stays on.
+    if (desiredHigh_) switchRail(false, kDispenseSlowdownRestMs);
+    // Bound the transition separately. Only actual LOW running uses the 3 s.
+    limitMs_ += phase_ == Phase::Running ? kDispenseExtraLowMs : kTimedStartDeadlineMs;
   }
   if (operation_ == Dispense &&
       ((phase_ == Phase::Taring && now - startedAt_ >= kTareDeadlineMs) ||
@@ -846,6 +862,7 @@ void Controller::tick(bool allowScaleIo) {
         hw_.outputOn(channel_);
         phase_ = Phase::Running;
         runAt_ = now;
+        if (extraLow_) limitMs_ = now - startedAt_ + kDispenseExtraLowMs;
       }
       break;
     case Phase::Finishing:
@@ -1273,6 +1290,7 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
       case Phase::Fault: state = "FAULT"; break;
     }
     append("%s | speed=%s", state, pendingHigh_ ? "HIGH" : "LOW");
+    if (pendingExtraLow_) append(" | timeout extension");
     if (!r[10]) append(" | locked");
   }
   if (r[8] && c.opcode != Rinse) {
@@ -1336,6 +1354,7 @@ void UsbConsole::service() {
     pendingIssue_ = controller_.scaleIssue();
     controller_.result(error, 0, pendingResult_);
     pendingHigh_ = controller_.speedHigh();
+    pendingExtraLow_ = controller_.extraLow();
     pendingWeight_ = controller_.hasWeight();
     if (machine || !controller_.manualStartup()) showManual_ = false;
     executed_ = true;

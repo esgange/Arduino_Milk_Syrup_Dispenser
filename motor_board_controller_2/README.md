@@ -161,9 +161,37 @@ one second will still time out.
 - Dispense starts HIGH unless the slowdown threshold rounds to zero, including `slowPct=0`, which starts LOW. Targets must be positive and at most 999.0 g.
 - At `target * slowPct / 100`, a running HIGH motor turns OFF for **500 ms** before the relay selects LOW. The motor stays OFF for another 50 ms while the relay settles, so the earliest LOW restart is 550 ms after stopping. Scale polling, fault checks, abort and the original timeout remain active. Reaching the cutoff or receiving a scale hit during either wait cancels the restart and enters finishing.
 - `softPct` keeps the legacy *implemented* viscosity curve: early offset = `max(0, 0.25 - 0.005 * softPct)` grams, rounded to 0.1 g (0–0.3 g). The old README's “1.5 g” statement was incorrect. A target/soft threshold or scale hit stops the output; after 500 ms settling the operation completes, even if final weight is slightly below target. There is **no automatic top-up**. Recalibrate recipes and check reported final weight.
-- The 1–600 s dispense timeout starts at command acceptance and includes tare and relay delays. An expired timeout stops the operation and latches a fault. The controller never retries a dose automatically.
+- The 1–600 s dispense timeout starts at command acceptance and includes tare and relay delays. An active dose can receive [one automatic LOW extension](#dispense-timeout). The Mega never resends a start or repeats tare.
 - I2C uses 100 kHz, with Wire timeout/reset enabled (5 ms per timed wait). Reads are scheduled every 50 ms. Short/invalid/failed reads stop immediately on return. No read for 250 ms after tare stops dispensing, including when serial traffic starves polling. A repeated sample counter also trips ScaleFault after 250 ms, even if I²C still responds. Replies that finish after the deadline cannot refresh it.
 - USB output and RS-485 transmission are serviced without long blocking prints/flushes. Fault/deadline checks continue while transmitting. Both boards use watchdogs. Independent output shutdown and current monitoring require hardware.
+
+### Dispense timeout
+
+When a dispense that has already started reaches its requested time below
+cutoff, the Mega gives the same dose **up to 3 seconds of LOW pumping once**.
+It keeps the original tare, channel, target, cutoff, elapsed clock and transaction
+ID. The controller requires healthy inputs and valid scale feedback throughout
+the transition. A timeout during tare or before the first motor start keeps
+the motor off and latches `Timeout`.
+
+- An already LOW pump stays on for up to 3 more seconds.
+- A HIGH pump stops for 500 ms before the relay switches to LOW. After 50 ms
+  of relay settling, a fresh sample below cutoff permits LOW to start. An
+  existing slowdown finishes its remaining wait. The Mega allows at most
+  1 second from the requested timeout to start LOW.
+- Cutoff or a scale hit immediately stops pumping, including during the
+  switch. The usual 500 ms motor-off settling period can finish across
+  either deadline. Feedback faults, overload, physical faults and `abort`
+  still stop the operation.
+- If the dose is still short after the extra 3 seconds, the motor stops,
+  the Mega sounds four short beeps and `Timeout` latches (error and status 5).
+  Inspect delivery before `clear`. There is no further attempt.
+
+For `dispense Sauce4 100 90 98 20`, a pump already running LOW at 20 s
+can run until 23 s. From HIGH, the earliest LOW start is 20.55 s, so the
+3 seconds can end at 23.55 s or slightly later while waiting for a fresh
+reading. Keep polling the same operation. Modbus reports ACTIVE until
+completion or a fault. A lost reply never authorizes a new dispense.
 
 ## Commands and compatibility
 
@@ -270,8 +298,8 @@ Sauce and Milk report negative averages as 0.0 g, matching the display.
 The Mega ignores the retained negative-weight flag from earlier v2 scales
 and uses each fresh reading, including subsequent positive weights.
 Slowdown and cutoff keep 0.1 g precision even when the three-digit
-display rounds to whole grams. If the weight stays at zero, the command
-timeout still applies.
+display rounds to whole grams. If the weight stays at zero after the motor
+starts, the dose can use its LOW extension before latching `Timeout`.
 
 ## Build and tests
 

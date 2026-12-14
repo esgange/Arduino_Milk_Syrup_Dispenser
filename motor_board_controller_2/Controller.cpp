@@ -71,7 +71,7 @@ void Controller::begin() {
   phase_ = Phase::Idle;
   fault_ = None;
   healthy_ = qualified_ = false;
-  started_ = runStarted_ = haveSample_ = scaleArmed_ = false;
+  started_ = runStarted_ = haveSample_ = scaleArmed_ = extraLow_ = false;
   tareAcknowledged_ = false;
   scaleIssue_ = ScaleIssue::None;
   orphanDose_[0] = orphanDose_[1] = false;
@@ -263,7 +263,7 @@ Error Controller::execute(const Command& c, bool modbus) {
   weight_ = 0;
   zeros_ = 0;
   started_ = true;
-  runStarted_ = false;
+  runStarted_ = extraLow_ = false;
   elapsedMs_ = 0;
   startedAt_ = acceptedAt;
   lastPoll_ = phaseAt_ = hw_.nowMs();
@@ -293,9 +293,19 @@ Error Controller::execute(const Command& c, bool modbus) {
 
 bool Controller::deadline() {
   const uint32_t now = hw_.nowMs();
-  if (operation_ == Dispense && now - startedAt_ >= limitMs_) {
-    latch(Timeout);
-    return true;
+  // Once cutoff has stopped the pump, finish settling even across a deadline.
+  // All feedback and physical fault checks still apply during settling.
+  if (operation_ == Dispense && phase_ != Phase::Finishing && now - startedAt_ >= limitMs_) {
+    if (!runStarted_ || !qualified_ || extraLow_) {
+      latch(Timeout);
+      return true;
+    }
+    extraLow_ = true;
+    // Keep the original tare, cutoff, dose ID and elapsed clock. An existing
+    // slowdown keeps its remaining rest. A running LOW motor stays on.
+    if (desiredHigh_) switchRail(false, kDispenseSlowdownRestMs);
+    // Bound the transition separately. Only actual LOW running uses the 3 s.
+    limitMs_ += phase_ == Phase::Running ? kDispenseExtraLowMs : kTimedStartDeadlineMs;
   }
   if (operation_ == Dispense &&
       ((phase_ == Phase::Taring && now - startedAt_ >= kTareDeadlineMs) ||
@@ -455,6 +465,7 @@ void Controller::tick(bool allowScaleIo) {
         hw_.outputOn(channel_);
         phase_ = Phase::Running;
         runAt_ = now;
+        if (extraLow_) limitMs_ = now - startedAt_ + kDispenseExtraLowMs;
       }
       break;
     case Phase::Finishing:

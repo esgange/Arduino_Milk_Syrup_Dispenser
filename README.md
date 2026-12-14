@@ -17,6 +17,11 @@ also changed. Older Modbus masters sending start sequence zero are rejected.
 See the [upgrade and recovery checklist](motor_board_controller_2/RELIABILITY.md).
 USB command syntax and the 500 g calibration procedure remain unchanged.
 
+**Dispense timeout.** If a healthy dose is still short when its timer expires,
+the Mega gives it [one automatic LOW extension](motor_board_controller_2/README.md#dispense-timeout)
+of up to 3 seconds. The scale keeps its tare. The master only polls the same
+operation. An unresolved timeout stops the pump and latches error 5.
+
 **RESET starts a new session.** The Mega discards the previous run and all
 past faults, including an abort, on every reset or power restart. With healthy
 inputs it starts idle, selects HIGH speed for manual buttons at 0.5 s and

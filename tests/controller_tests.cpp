@@ -364,8 +364,15 @@ static void testDispenseAndNoRestart() {
   r.advance(500); assert(!r.c.busy() && r.c.fault() == None);
   const unsigned starts = r.hw.starts; r.advance(20000); assert(r.hw.starts == starts);
   Rig timeout; startDispense(timeout); timeout.advance(6750);
+  assert(timeout.c.extraLow() && !timeout.hw.active && timeout.hw.high && !timeout.hw.sounding);
+  timeout.advance(499); assert(timeout.hw.high && !timeout.hw.active);
+  timeout.advance(50); assert(!timeout.hw.high && !timeout.hw.active);
+  timeout.advance(1); assert(timeout.hw.active == 16 && timeout.hw.starts == 2);
+  timeout.advance(2999); assert(timeout.hw.active == 16 && !timeout.hw.high);
+  timeout.advance(1);
   assert(timeout.c.fault() == Timeout && !timeout.hw.active);
-  timeout.advance(10000); assert(timeout.hw.starts == 1);
+  assert(timeout.hw.cancels == 1 && timeout.hw.saves == 1 && !timeout.c.extraLow());
+  timeout.advance(10000); assert(timeout.hw.starts == 2);
   Rig early; auto c = dispense(); c.softPctX10 = 0;
   assert(early.c.execute(c) == None); early.advance(3250);
   early.hw.sample.weightX10 = 997; early.advance(50);
@@ -415,7 +422,102 @@ static void testSlowdownStops() {
   timeout.hw.sample.weightX10 = 500; timeout.advance(50);
   assert(timeout.c.phase() == Phase::DeadTime);
   timeout.advance(250);
-  assert(timeout.c.fault() == Timeout && timeout.hw.starts == 1 && timeout.hw.relays == 3);
+  assert(timeout.c.extraLow() && timeout.hw.starts == 1 && timeout.hw.relays == 3);
+  timeout.advance(299); assert(!timeout.hw.active);
+  timeout.advance(1); assert(timeout.hw.active == 16 && !timeout.hw.high);
+  timeout.advance(3000); assert(timeout.c.fault() == Timeout && !timeout.hw.active);
+}
+static void testDispenseTimeoutLow() {
+  // An already LOW motor must not get an extra OFF/ON edge. Cross millis()
+  // rollover during the extension. A status-only tick cannot prolong it.
+  for (bool alreadySlow : {false, true}) {
+    Rig r(true, UINT32_MAX - 12000);
+    if (alreadySlow) beginSlowdown(r);
+    else {
+      auto op = dispense(); op.slowPctX10 = 0;
+      assert(r.c.execute(op) == None); r.advance(3300);
+    }
+    r.advance(6699);
+    const auto starts = r.hw.starts, relays = r.hw.relays;
+    assert(r.hw.active == 16 && !r.hw.high && !r.c.extraLow());
+    r.advance(1, false);
+    assert(r.hw.active == 16 && r.c.extraLow() && r.c.execute(cmd(Status)) == None);
+    assert(r.c.execute(cmd(Clear)) == Busy && r.c.execute(dispense()) == Busy);
+    r.advance(2999); assert(r.hw.active == 16 && !r.hw.high);
+    r.advance(1, false); assert(!r.hw.active && r.c.fault() == Timeout);
+    assert(r.hw.starts == starts && r.hw.relays == relays && r.hw.saves == 1);
+    assert(r.c.execute(dispense()) == Timeout);
+    assert(r.c.execute(cmd(Clear)) == None && r.c.phase() == Phase::Idle);
+    r.hw.sample.weightX10 = 0;
+    startDispense(r); r.advance(6750);  // A new command gets its own extension.
+    assert(r.c.extraLow() && r.hw.saves == 2);
+  }
+  // Cutoff can straddle the nominal deadline, the relay transition or the
+  // last sample of LOW. Settling never starts a pump or causes a false timeout.
+  for (uint32_t hitAt : {9950u, 10000u, 10500u, 10550u, 10600u, 13500u}) {
+    Rig r; startDispense(r); r.advance(hitAt - 3251);
+    const unsigned starts = r.hw.starts;
+    if (hitAt == 10550) r.hw.sample.flags |= scale_v2::Hit;
+    else r.hw.sample.weightX10 = 1000;
+    r.advance(1);
+    assert(r.c.phase() == Phase::Finishing && !r.hw.active && !r.c.extraLow());
+    r.advance(500); assert(r.c.phase() == Phase::Idle && r.c.fault() == None);
+    r.advance(6000); assert(r.hw.starts == starts && r.hw.cancels == 1);
+  }
+  // A late fresh sample delays the LOW enable. Its three seconds begin
+  // on that enable, not on the first scheduled relay-settling tick.
+  Rig delayed; startDispense(delayed); delayed.advance(7250);
+  delayed.hw.frozen = true; delayed.advance(149); assert(!delayed.hw.active);
+  delayed.hw.frozen = false; delayed.advance(1); assert(delayed.hw.active == 16);
+  delayed.advance(2999); assert(delayed.hw.active == 16 && !delayed.hw.high);
+  delayed.advance(1); assert(!delayed.hw.active && delayed.c.fault() == Timeout);
+
+  // The largest timeout still gets exactly one extension, even across wrap.
+  Rig longest(true, UINT32_MAX - 600800);
+  auto op = dispense(); op.timeoutX10 = 6000;
+  assert(longest.c.execute(op) == None);
+  longest.advance(600000); assert(longest.c.extraLow() && !longest.hw.active);
+  longest.advance(3549); assert(longest.hw.active == 16 && !longest.hw.high);
+  longest.advance(1); assert(!longest.hw.active && longest.c.fault() == Timeout);
+  uint16_t regs[11];
+  longest.c.result(Timeout, 0, regs);
+  assert(regs[5] == 6035 && longest.hw.saves == 1 && longest.hw.starts == 2);
+}
+static void testDispenseTimeoutStops() {
+  for (uint32_t at : {10000u, 10500u, 10550u, 11500u, 13550u}) {
+    Rig r; startDispense(r); r.advance(at - 3251);
+    const unsigned starts = r.hw.starts;
+    ++r.hw.now;
+    assert(r.c.execute(cmd(Abort)) == Aborted && !r.hw.active);
+    r.advance(5000); assert(r.hw.starts == starts && r.c.fault() == Aborted);
+  }
+  for (uint32_t after : {0u, 600u}) {
+    for (auto fault : {ScaleFault, OverLoad, MotorFault, LeakFault, LinkFault}) {
+      Rig r; startDispense(r); r.advance(6750 + after);
+      const auto starts = r.hw.starts;
+      if (fault == ScaleFault) r.hw.frozen = true;
+      if (fault == OverLoad) r.hw.sample.flags |= scale_v2::Over | scale_v2::Hit;
+      if (fault == MotorFault) r.hw.input.motorFault = true;
+      if (fault == LeakFault) r.hw.input.leak2 = true;
+      if (fault == LinkFault) r.c.linkFault();
+      r.c.tick(); r.advance(5000);
+      // A blocked LOW restart has a 1 s deadline. A leak has a 3 s debounce.
+      const auto expected = fault == LeakFault ? Timeout : fault;
+      assert(!r.hw.active && r.c.fault() == expected && r.hw.starts == starts);
+    }
+  }
+  Rig blocked; startDispense(blocked); blocked.advance(6750);
+  blocked.hw.input.motorFault = true; blocked.advance(600);
+  blocked.hw.input.motorFault = false; blocked.advance(400);
+  assert(blocked.c.fault() == Timeout && !blocked.hw.active && blocked.hw.starts == 1);
+  Rig stale; startDispense(stale); stale.advance(6500); stale.advance(250, false);
+  assert(stale.c.fault() == ScaleFault && !stale.hw.active && stale.hw.starts == 1);
+  Rig crossing; startDispense(crossing); crossing.advance(6699);
+  crossing.hw.readDelay = 50; crossing.hw.readOk = false; crossing.advance(1);
+  assert(crossing.c.fault() == ScaleFault && !crossing.hw.active);
+  Rig initial; auto op = dispense(); op.timeoutX10 = 32;
+  assert(initial.c.execute(op) == None); initial.advance(6000);
+  assert(initial.c.fault() == Timeout && !initial.hw.starts);
 }
 static void testStarvationAndWrap() {
   Rig flood; startDispense(flood); flood.advance(250, false);
@@ -428,7 +530,8 @@ static void testStarvationAndWrap() {
   assert(wrap.c.execute(trigger(11, 10, true)) == None); wrap.advance(1150);
   assert(!wrap.hw.active && !wrap.c.busy() && wrap.hw.starts == 1);
   Rig wrapDispense(true, UINT32_MAX - 1000); startDispense(wrapDispense);
-  wrapDispense.advance(6750); assert(wrapDispense.c.fault() == Timeout);
+  wrapDispense.advance(6750); assert(wrapDispense.c.extraLow());
+  wrapDispense.advance(3550); assert(wrapDispense.c.fault() == Timeout);
   Rig wrapRest(true, UINT32_MAX - 4000); beginSlowdown(wrapRest);
   wrapRest.advance(499); assert(wrapRest.hw.high && !wrapRest.hw.active);
   wrapRest.advance(51); assert(!wrapRest.hw.high && wrapRest.hw.active == 16);
@@ -496,7 +599,16 @@ static void testModbus() {
   Rig dose;
   assert(transact(dose, frame({Dispense,1,24,1000,900,980,4}), out) == 27 && out[6] == None);
   dose.advance(3999); assert(dose.hw.active == 4);
-  dose.advance(1); assert(dose.c.fault() == Timeout && !dose.hw.active);
+  dose.advance(1); assert(dose.c.extraLow() && !dose.hw.active);
+  uint8_t result[31];
+  auto status = frame({Status,0}, 0x100, 13);
+  assert(transact(dose, status, result, 31) == 31 && !result[6] && result[8] == 1 &&
+         result[18] == 2 && result[26] == 2 && result[28] == 1);
+  dose.advance(550); assert(dose.hw.active == 4 && !dose.hw.high);
+  assert(transact(dose, status, result, 31) == 31 && result[18] == 4 && result[28] == 1);
+  dose.advance(3000); assert(dose.c.fault() == Timeout && !dose.hw.active);
+  assert(transact(dose, status, result, 31) == 31 && result[6] == Timeout &&
+         result[8] == 5 && result[18] == 6 && result[28] == 1 && dose.hw.saves == 1);
 }
 static void testReceiveAndCli() {
   RtuReceiver rx;
@@ -1017,7 +1129,11 @@ static void testScaleStatusAndReadyStart() {
     feedUsb(monitor, s);
     assert(drainUsb(monitor) == "dispense accepted | motor=Sauce4 | target=100.0 g | timeout=20.0 s\r\n");
     whole.advance(19999); assert(whole.hw.active == 4);
-    whole.advance(1); assert(whole.c.fault() == Timeout && !whole.hw.active);
+    whole.advance(1); assert(whole.c.extraLow() && !whole.hw.active);
+    whole.advance(550); assert(whole.hw.active == 4 && !whole.hw.high);
+    feedUsb(monitor, "status\n");
+    assert(drainUsb(monitor).find("RUNNING | speed=LOW | timeout extension | motor=Sauce4") == 0);
+    whole.advance(3000); assert(whole.c.fault() == Timeout && !whole.hw.active);
   }
   Rig fractional(true, UINT32_MAX - 900);
   UsbConsole console(fractional.c);
@@ -1028,7 +1144,8 @@ static void testScaleStatusAndReadyStart() {
   feedUsb(console, "dispense s4 100.5 90 98 3.5\n");
   assert(drainUsb(console) == "dispense accepted | motor=Sauce4 | target=100.5 g | timeout=3.5 s\r\n");
   fractional.advance(3499); assert(fractional.hw.active == 4);
-  fractional.advance(1); assert(fractional.c.fault() == Timeout && !fractional.hw.active);
+  fractional.advance(1); assert(fractional.c.extraLow() && !fractional.hw.active);
+  fractional.advance(3550); assert(fractional.c.fault() == Timeout && !fractional.hw.active);
 
   Rig r; UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
   r.hw.connections[0] = ScaleState::NoReply;
@@ -1374,12 +1491,13 @@ int main(int argc, char** argv) {
   testMapping(); testCommissioningAndValidation(); testInterlockAndTiming();
   testFaultsEveryPhase(); testFaultDebounce(); testPendingFaultGuards();
   testScaleAndTare(); testScaleStatusAndReadyStart(); testDispenseAndNoRestart();
-  testSlowdownStops(); testStarvationAndWrap(); testModbus(); testReceiveAndCli(); testFuzz();
+  testSlowdownStops(); testDispenseTimeoutLow(); testDispenseTimeoutStops();
+  testStarvationAndWrap(); testModbus(); testReceiveAndCli(); testFuzz();
   testManualStartupWindow(); testManualCommandHandoff(); testManualLowAfterRun();
   testBuzzerStartupAndUsb(); testBuzzerRunsAndStops(); testBuzzerRepeatingAlarms();
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
   testResetAndOperatorConsole(); testZeroRetry(); testFreshSamples(); testOverLoad();
   testTransactions(); testLongUptimeAndFragments(); testJournal();
-  puts("PASS: 32 test groups, including overload, zero retries, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
+  puts("PASS: 34 test groups, including automatic LOW timeout, overload, zero retries, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
 }

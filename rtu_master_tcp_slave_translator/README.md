@@ -13,6 +13,7 @@ Nano Every firmware that drives both slaves on one RS-485 bus and provides a USB
 ## Behavior
 - The master requests status before each dispenser start. It uses register 0x010B as the sequence and checks the accepted ID at 0x010C on each poll. The updated Mega keeps manual startup HIGH active during status probes. A reset clears 0x010C, so an interrupted run cannot be confirmed from idle alone.
 - A lost or inconsistent dispenser reply leaves the outcome unknown. The master blocks new dispenser starts in that session until a successful `d.clear`. Inspect delivery first. It never treats another active command as confirmation and never resends a start. The cleaner protocol remains unchanged.
+- At the requested dispense timeout, the Mega can keep the same transaction ACTIVE for [one LOW extension](../motor_board_controller_2/README.md#dispense-timeout) of up to 3 seconds of pumping plus the speed transition. Keep polling the same ID. The Mega stops at cutoff or latches error 5 if time runs out. No master command or retry is needed.
 - Submit one newline-terminated USB command at a time. An incomplete line expires after two seconds.
 - `abort` requests can be issued while an op is pending.
 - RS-485 timing: pre/post TX guards around DE/RE to avoid header corruption; RX is purged before each transaction.

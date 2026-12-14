@@ -155,6 +155,14 @@ A reset or `clear` discards those details and cannot confirm completion.
 `abort` immediately latches `Aborted` even from idle. An earlier active fault
 keeps priority. `clear` requires stopped outputs and 500 ms of healthy inputs.
 
+For an active dispense still below cutoff at the requested timeout,
+`status` can show `RUNNING | speed=LOW | timeout extension`. Keep the same
+cup in place. The Mega allows [one automatic LOW extension](README.md#dispense-timeout)
+of up to 3 seconds, with the normal motor-off pause when changing speed.
+No command is needed. The elapsed time includes the entire dose. If cutoff
+is still missing at the end, expect `FAULT Timeout` and four short beeps.
+Inspect delivery before clearing. Trigger and rinse timing are unchanged.
+
 The Mega reuses a fixed 640-byte reply buffer and holds at most one further
 complete line. It emits no periodic log. The two startup speed notices
 appear only when the selected speed changes during manual startup.
@@ -307,8 +315,9 @@ The dispense example tares the Milk scale at 0x2A, targets 120 g and starts HIGH
 At 60 g the motor turns OFF for 500 ms, then the relay selects LOW and settles
 for 50 ms before the motor can resume. A target reading or scale hit during
 either wait keeps the motor off. Legacy soft setting 50 requests no early cutoff.
-The 45 s timeout includes tare, the rest and relay delays. Completion includes
-settling without automatic top-up. Sauce uses 0x2B. Verify final delivered weight independently.
+The 45 s timer includes tare, the rest and relay delays. If still short
+while running LOW at 45 s, this dose may run until 48 s. Once cutoff
+stops the pump it stays off during settling. Sauce uses 0x2B. Verify final delivered weight independently.
 A new sample must arrive after relay settling. If the scale cannot produce
 fresh measurements, the controller latches ScaleFault and keeps the motor off.
 

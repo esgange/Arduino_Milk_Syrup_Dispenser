@@ -93,6 +93,31 @@ void testZeroRetry() {
   assert(Wire.writes[1] == sauceWrites + 2 && !nano::g_dose && starts == before + 1);
   clear();
 }
+void testTimeoutLow() {
+  // Preloaded cup. Keep this tare and the same Nano session throughout.
+  const unsigned before = starts, writes = Wire.writes[1];
+  nano::grams = 150; step(250);
+  Serial.send("dispense sauce4 100 90 98 4\n"); step(1200);
+  const auto dose = nano::g_dose;
+  const auto next = controller.nextId();
+  assert(dose && pins[5] && pins[23]);
+  nano::grams = 210; step(3000);
+  assert(controller.extraLow() && !pins[5] && pins[23] && !pins[A4]);
+  step(600);
+  assert(pins[5] && !pins[23] && nano::g_dose == dose && controller.weight() == 600);
+  assert(Wire.writes[1] == writes + 1 && !Wire.writes[0] && controller.nextId() == next);
+  nano::grams = 250; step(1000);
+  assert(!pins[5] && controller.phase() == Phase::Idle && controller.weight() == 1000);
+  assert(!nano::g_dose && Wire.writes[1] == writes + 2 && starts == before + 2);
+  clear();
+
+  Serial.send("dispense sauce4 100 0 98 2\n"); step(4999);
+  assert(controller.extraLow() && pins[5] && !pins[23] && !pins[A4]);
+  step(10);
+  assert(controller.fault() == Timeout && !pins[5] && pins[A4] && !nano::g_dose);
+  step(5000); assert(!pins[5] && starts == before + 3 && controller.fault() == Timeout);
+  clear();
+}
 void testDisplayAndDispense() {
   Serial.send("dispense Sauce4 100.5 0 50 15\n"); step(270);
   assert(nano::g_job == nano::Reading && nano::g_dose && !nano::g_sample);
@@ -184,6 +209,7 @@ int main() {
   start(999); step(3600); nano::grams = 1100; step(200);
   assert(!pins[31] && controller.fault() == OverLoad); clear();
   testZeroRetry();
+  testTimeoutLow();
   testDisplayAndDispense();
   start(); Wire.corrupt = true; step(100); checkStopped(); Wire.corrupt = false; clear();
   start(); Wire.legacy = true; step(100); checkStopped(); Wire.legacy = false; clear();

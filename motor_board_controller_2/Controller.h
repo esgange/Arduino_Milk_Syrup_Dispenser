@@ -22,7 +22,7 @@ struct Command {
   uint16_t targetX10 = 0;
   uint16_t slowPctX10 = 0;
   uint16_t softPctX10 = 0;
-  uint16_t timeoutX10 = 0;  // Total dispense timeout in tenths of a second.
+  uint16_t timeoutX10 = 0;  // Dispense timeout before the one LOW extension, in tenths.
   uint16_t durationX10 = 0;
   uint16_t flags = 0;
 };
@@ -97,6 +97,7 @@ class Controller {
   uint8_t channel() const { return channel_; }
   uint16_t weight() const { return weight_; }
   bool speedHigh() const { return railHigh_; }
+  bool extraLow() const { return extraLow_ && busy() && phase_ != Phase::Finishing; }
   bool manualStartup() const { return startup_; }
   bool hasWeight() const { return started_ && operation_ == Dispense && haveSample_; }
  private:
@@ -120,6 +121,7 @@ class Controller {
   uint8_t sampleFlags_ = 0;
   uint32_t lastFresh_ = 0;
   bool runStarted_ = false, haveSample_ = false, scaleArmed_ = false;
+  bool extraLow_ = false;
   bool tareAcknowledged_ = false;
   ScaleIssue scaleIssue_ = ScaleIssue::None;
   bool orphanDose_[2] = {};

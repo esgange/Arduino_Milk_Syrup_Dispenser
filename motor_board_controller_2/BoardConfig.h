@@ -32,6 +32,9 @@ static_assert(kDispenseSlowdownRestMs >= kMotorOffBeforeRelayMs,
 constexpr uint32_t kRelaySettleMs = 50;
 // A delayed trigger/rinse must not hold the manual rail HIGH indefinitely.
 constexpr uint32_t kTimedStartDeadlineMs = 1000;
+constexpr uint32_t kDispenseExtraLowMs = 3000;  // Once per dose, counted while running LOW.
+static_assert(kDispenseSlowdownRestMs + kRelaySettleMs < kTimedStartDeadlineMs,
+              "Timeout slowdown must leave time for a fresh sample");
 static_assert(kMotorOffBeforeRelayMs + kRelaySettleMs < kTimedStartDeadlineMs,
               "Timed starts need time for relay sequencing");
 constexpr uint32_t kMotorFaultDebounceMs = 1000;
