@@ -153,7 +153,7 @@ Error Controller::validate(const Command& c) {
     case Dispense:
       if (!channelFromId(c.motorId) || !c.targetX10 || c.targetX10 > kMaxTargetX10 ||
           c.slowPctX10 > 1000 || c.softPctX10 > 1000 ||
-          !c.timeoutS || c.timeoutS > kMaxRunMs / 1000) return BadArgs;
+          c.timeoutX10 < 10 || c.timeoutX10 > kMaxRunMs / 100) return BadArgs;
       return None;
     case Trigger:
       if (!channelFromId(c.motorId) || (c.flags & ~uint16_t(1))) return BadArgs;
@@ -266,7 +266,7 @@ Error Controller::execute(const Command& c, bool modbus) {
   elapsedMs_ = 0;
   startedAt_ = acceptedAt;
   lastPoll_ = phaseAt_ = hw_.nowMs();
-  limitMs_ = c.opcode == Dispense ? uint32_t(c.timeoutS) * 1000 : uint32_t(c.durationX10) * 100;
+  limitMs_ = uint32_t(c.opcode == Dispense ? c.timeoutX10 : c.durationX10) * 100;
   if (c.opcode == Dispense) {
     slowAt_ = (uint32_t(c.targetX10) * c.slowPctX10 + 500) / 1000;
     // Preserve the actual legacy viscosity curve (not its erroneous README):

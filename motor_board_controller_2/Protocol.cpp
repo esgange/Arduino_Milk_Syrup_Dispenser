@@ -57,7 +57,10 @@ size_t processModbus(const uint8_t* data, size_t size, uint8_t* response,
     c.targetX10 = word(data + 17);
     c.slowPctX10 = word(data + 19);
     c.softPctX10 = word(data + 21);
-    c.timeoutS = word(data + 23);
+    // Modbus still sends whole seconds. Check before scaling on 16-bit AVR.
+    // An out-of-range timeout stays zero and fails command validation.
+    const uint16_t seconds = word(data + 23);
+    if (seconds <= kMaxRunMs / 1000) c.timeoutX10 = seconds * 10U;
   } else if (c.opcode == Trigger) {
     c.motorId = word(data + 15);
     c.durationX10 = word(data + 17);
@@ -187,7 +190,7 @@ bool parseCli(const char* line, Command& c) {
     c.motorId = motor(tokens[1]);
     return c.motorId && number(tokens[2], true, c.targetX10) &&
         number(tokens[3], true, c.slowPctX10) && number(tokens[4], true, c.softPctX10) &&
-        number(tokens[5], false, c.timeoutS);
+        number(tokens[5], true, c.timeoutX10);
   } else return false;
   return count == 1;
 }

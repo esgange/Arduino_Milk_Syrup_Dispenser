@@ -38,6 +38,7 @@ HELP = """Commands (one at a time):
   rinse 2.0                         timed HIGH rinser (0.1..600 seconds)
   dispense Milk1 120 50 50 45         grams, slowdown %, legacy soft %, timeout s
   help | quit
+For grams, percentages and seconds, 20 and 20.0 mean the same. You can also use 20.5.
 Starts wait for completion. Ctrl-C requests abort; an outstanding reply is read
 first (up to --reply-timeout). This is not an independent emergency stop.
 Use Sauce1..15 or Milk1..7. Trigger defaults to LOW speed.
@@ -83,14 +84,13 @@ def motor(text):
     raise ValueError("Use Sauce1..15 (s1..s15) or Milk1..7 (m1..m7).")
 
 
-def number(text, minimum, maximum, integer=False):
-    pattern = r"[0-9]{1,4}" if integer else r"[0-9]{1,4}(?:\.[0-9])?"
-    if not re.fullmatch(pattern, text):
-        raise ValueError("Use unsigned decimal numbers with at most one decimal place; timeout is an integer.")
+def number(text, minimum, maximum):
+    if not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9])?", text):
+        raise ValueError("Use a whole number or one decimal place, for example 20 or 20.5.")
     value = Decimal(text)
     if not Decimal(str(minimum)) <= value <= Decimal(str(maximum)):
         raise ValueError(f"Value must be between {minimum} and {maximum}.")
-    return int(value) if integer else float(value)
+    return float(value)
 
 
 def parse_request(line):
@@ -118,8 +118,10 @@ def parse_request(line):
         number(parts[2], 0.1, 999)
         number(parts[3], 0, 100)
         number(parts[4], 0, 100)
-        timeout = number(parts[5], 1, 600, integer=True)
-        return Request(" ".join((command, motor_name(channel), *parts[2:])), command, channel, timeout + 5)
+        timeout = number(parts[5], 1, 600)
+        # Earlier Mega firmware accepts whole-second timeouts only as digits.
+        wire = " ".join((command, motor_name(channel), *parts[2:5], f"{timeout:g}"))
+        return Request(wire, command, channel, timeout + 5)
     raise ValueError("Unknown command or wrong argument count; use help for syntax.")
 
 

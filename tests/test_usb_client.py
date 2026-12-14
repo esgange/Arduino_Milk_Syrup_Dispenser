@@ -395,11 +395,25 @@ class UsbClientTests(unittest.TestCase):
             self.assertEqual((request.wire, request.channel), (wire, channel))
         for text in ("trigger Sauce16 1", "trigger Milk8 1", "trigger 47 1", "trigger Milk1 0", "rinse 600.1",
                      "trigger m1 nan", "trigger m1 1e2", "trigger m1 -1", "trigger m1 1.01",
-                     "dispense m1 120 101 50 45", "dispense m1 120 50 50 1.5",
+                     "dispense m1 120 101 50 45", "dispense m1 120 50 50 1.55",
+                     "dispense m1 120 50 50 0.9", "dispense m1 120 50 50 600.1",
                      "dispense m1 1000 50 50 45", "status\ntrigger Milk1 1", "status extra",
                      "abort\x00", "", "trigger m1 1 turbo", "rinse +1", "rinse ١"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 parse_request(text)
+
+    def test_optional_decimal_for_all_usb_units(self):
+        request = parse_request("dispense sauce4 100 90 98 20")
+        self.assertEqual(request, parse_request("dispense sauce4 100 90 98 20.0"))
+        self.assertEqual(request.wait_seconds, 25)
+        self.assertEqual(request.wire, "dispense Sauce4 100 90 98 20")
+        fractional = parse_request("dispense s4 100.5 90.1 98.9 20.5")
+        self.assertEqual(fractional.wire, "dispense Sauce4 100.5 90.1 98.9 20.5")
+        self.assertEqual(fractional.wait_seconds, 25.5)
+        self.assertEqual(parse_request("dispense s4 999.0 0.0 100.0 600.0").wait_seconds, 605)
+        for prefix in ("trigger s4", "rinse"):
+            self.assertEqual(parse_request(prefix + " 20").wait_seconds,
+                             parse_request(prefix + " 20.0").wait_seconds)
 
     def test_timeout_configuration_is_bounded(self):
         for kwargs in ({"reply_timeout": float("nan")}, {"startup_wait": float("inf")},

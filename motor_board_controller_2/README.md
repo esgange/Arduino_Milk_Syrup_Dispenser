@@ -159,7 +159,7 @@ one second will still time out.
 - Dispense starts HIGH unless the slowdown threshold rounds to zero, including `slowPct=0`, which starts LOW. Targets must be positive and at most 999.0 g.
 - At `target * slowPct / 100`, a running HIGH motor turns OFF for **500 ms** before the relay selects LOW. The motor stays OFF for another 50 ms while the relay settles, so the earliest LOW restart is 550 ms after stopping. Scale polling, fault checks, abort and the original timeout remain active. Reaching the cutoff or receiving a scale hit during either wait cancels the restart and enters finishing.
 - `softPct` keeps the legacy *implemented* viscosity curve: early offset = `max(0, 0.25 - 0.005 * softPct)` grams, rounded to 0.1 g (0–0.3 g). The old README's “1.5 g” statement was incorrect. A target/soft threshold or scale hit stops the output; after 500 ms settling the operation completes, even if final weight is slightly below target. There is **no automatic top-up**. Recalibrate recipes and check reported final weight.
-- Dispense timeout is strict: 1–600 integer seconds from command acceptance, including tare and relay delays. An expired timeout stops the operation and latches a fault. The controller never retries a dose automatically.
+- The 1–600 s dispense timeout starts at command acceptance and includes tare and relay delays. An expired timeout stops the operation and latches a fault. The controller never retries a dose automatically.
 - I2C uses 100 kHz, with Wire timeout/reset enabled (5 ms per timed wait). Reads are scheduled every 50 ms. Short/invalid/failed reads stop immediately on return. No read for 250 ms after tare stops dispensing, including when serial traffic starves polling. A repeated sample counter also trips ScaleFault after 250 ms, even if I²C still responds. Replies that finish after the deadline cannot refresh it.
 - USB output and RS-485 transmission are serviced without long blocking prints/flushes. Fault/deadline checks continue while transmitting. Both boards use watchdogs. Independent output shutdown and current monitoring require hardware.
 
@@ -184,8 +184,11 @@ dispense Milk1 120.0 50.0 50.0 45
 
 Names are case-insensitive; `m1` / `s1` aliases work. Numeric motor selectors in the **local CLI are Mega pin numbers**, preserving legacy behavior: `trigger 25 1` means Sauce12. On the reference master's `d.*` interface, numeric selectors are **Modbus motor IDs** instead. Use names to avoid ambiguity.
 
-Weights, percentages and durations accept one decimal place. The dispense
-timeout takes whole seconds. Send one line and wait for its reply.
+USB accepts whole numbers or one decimal place for grams, percentages and
+seconds, including the dispense timeout. `dispense Sauce4 100 90 98 20`
+and `dispense Sauce4 100.0 90.0 98.0 20.0` are equivalent. A timeout of
+`20.5` means 20 seconds and 500 ms. Extra decimal places are rejected.
+Send one line and wait for its reply.
 Overlong lines, control characters and malformed numbers are rejected.
 A received `abort` still executes while the previous reply drains.
 
@@ -217,6 +220,7 @@ Slave 1, Serial1, **19200 8N1**, function **0x17** only. Broadcast writes are ig
 | RINSE 11 | `11, seq, seconds_x10` | 3 |
 | TRIGGER 12 | `12, seq, motorId, seconds_x10, flags` | 5 |
 
+The Modbus `timeout_s` register still takes whole seconds from 1 to 600.
 Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 
 | Result address | Meaning |

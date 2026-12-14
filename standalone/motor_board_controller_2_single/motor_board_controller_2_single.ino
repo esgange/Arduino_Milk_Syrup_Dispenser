@@ -134,7 +134,7 @@ struct Command {
   uint16_t targetX10 = 0;
   uint16_t slowPctX10 = 0;
   uint16_t softPctX10 = 0;
-  uint16_t timeoutS = 0;
+  uint16_t timeoutX10 = 0;  // Total dispense timeout in tenths of a second.
   uint16_t durationX10 = 0;
   uint16_t flags = 0;
 };
@@ -543,7 +543,7 @@ Error Controller::validate(const Command& c) {
     case Dispense:
       if (!channelFromId(c.motorId) || !c.targetX10 || c.targetX10 > kMaxTargetX10 ||
           c.slowPctX10 > 1000 || c.softPctX10 > 1000 ||
-          !c.timeoutS || c.timeoutS > kMaxRunMs / 1000) return BadArgs;
+          c.timeoutX10 < 10 || c.timeoutX10 > kMaxRunMs / 100) return BadArgs;
       return None;
     case Trigger:
       if (!channelFromId(c.motorId) || (c.flags & ~uint16_t(1))) return BadArgs;
@@ -656,7 +656,7 @@ Error Controller::execute(const Command& c, bool modbus) {
   elapsedMs_ = 0;
   startedAt_ = acceptedAt;
   lastPoll_ = phaseAt_ = hw_.nowMs();
-  limitMs_ = c.opcode == Dispense ? uint32_t(c.timeoutS) * 1000 : uint32_t(c.durationX10) * 100;
+  limitMs_ = uint32_t(c.opcode == Dispense ? c.timeoutX10 : c.durationX10) * 100;
   if (c.opcode == Dispense) {
     slowAt_ = (uint32_t(c.targetX10) * c.slowPctX10 + 500) / 1000;
     // Preserve the actual legacy viscosity curve (not its erroneous README):
@@ -924,7 +924,10 @@ size_t processModbus(const uint8_t* data, size_t size, uint8_t* response,
     c.targetX10 = word(data + 17);
     c.slowPctX10 = word(data + 19);
     c.softPctX10 = word(data + 21);
-    c.timeoutS = word(data + 23);
+    // Modbus still sends whole seconds. Check before scaling on 16-bit AVR.
+    // An out-of-range timeout stays zero and fails command validation.
+    const uint16_t seconds = word(data + 23);
+    if (seconds <= kMaxRunMs / 1000) c.timeoutX10 = seconds * 10U;
   } else if (c.opcode == Trigger) {
     c.motorId = word(data + 15);
     c.durationX10 = word(data + 17);
@@ -1054,7 +1057,7 @@ bool parseCli(const char* line, Command& c) {
     c.motorId = motor(tokens[1]);
     return c.motorId && number(tokens[2], true, c.targetX10) &&
         number(tokens[3], true, c.slowPctX10) && number(tokens[4], true, c.softPctX10) &&
-        number(tokens[5], false, c.timeoutS);
+        number(tokens[5], true, c.timeoutX10);
   } else return false;
   return count == 1;
 }
@@ -1074,7 +1077,7 @@ static const char kHelpText[] =
     "trigger <motor> <seconds> [speed] (LOW, speed=HIGH)\r\n"
     "rinse <seconds> (HIGH, 0.1-600 s)\r\n"
     "dispense <motor> <grams> <slowPct> <softPct> <timeout_s>\r\n"
-    "One decimal max. Integer timeout. Poll status for completion.\r\n";
+    "For g, % and s, 20 = 20.0. Check status for completion.\r\n";
 
 static const char* commandName(uint16_t opcode) {
   switch (opcode) {
@@ -1261,7 +1264,8 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
   }
   // The controller stores tenths. Render fixed-point decimals without AVR float printf.
   if (c.opcode == Dispense)
-    append(" | target=%u.%u g | timeout=%u s", c.targetX10 / 10U, c.targetX10 % 10U, c.timeoutS);
+    append(" | target=%u.%u g | timeout=%u.%u s", c.targetX10 / 10U, c.targetX10 % 10U,
+           c.timeoutX10 / 10U, c.timeoutX10 % 10U);
   else if (start) {
     append(" | duration=%u.%u s", c.durationX10 / 10U, c.durationX10 % 10U);
     if (c.opcode == Trigger) append(" | speed=%s", c.flags ? "HIGH" : "LOW");

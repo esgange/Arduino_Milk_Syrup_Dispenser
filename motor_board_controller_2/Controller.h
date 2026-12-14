@@ -21,7 +21,7 @@ struct Command {
   uint16_t targetX10 = 0;
   uint16_t slowPctX10 = 0;
   uint16_t softPctX10 = 0;
-  uint16_t timeoutS = 0;
+  uint16_t timeoutX10 = 0;  // Total dispense timeout in tenths of a second.
   uint16_t durationX10 = 0;
   uint16_t flags = 0;
 };

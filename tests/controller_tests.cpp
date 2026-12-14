@@ -106,7 +106,7 @@ static Command trigger(uint16_t id = 11, uint16_t duration = 10, bool high = fal
 }
 static Command dispense(uint16_t id = 11) {
   Command c = cmd(Dispense); c.motorId = id; c.targetX10 = 1000;
-  c.slowPctX10 = 500; c.softPctX10 = 500; c.timeoutS = 10; return c;
+  c.slowPctX10 = 500; c.softPctX10 = 500; c.timeoutX10 = 100; return c;
 }
 static Command rinse() { Command c = cmd(Rinse); c.durationX10 = 10; return c; }
 static void startDispense(Rig& r) {
@@ -166,8 +166,8 @@ static void testCommissioningAndValidation() {
   assert(r.c.execute(trigger(11, 6001)) == BadArgs);
   auto c = trigger(); c.flags = 2; assert(r.c.execute(c) == BadArgs);
   c = dispense(); c.targetX10 = 9991; assert(r.c.execute(c) == BadArgs);
-  c = dispense(); c.timeoutS = 0; assert(r.c.execute(c) == BadArgs);
-  c = dispense(); c.timeoutS = 601; assert(r.c.execute(c) == BadArgs);
+  c = dispense(); c.timeoutX10 = 0; assert(r.c.execute(c) == BadArgs);
+  c = dispense(); c.timeoutX10 = 6001; assert(r.c.execute(c) == BadArgs);
   c = dispense(); c.softPctX10 = 1001; assert(r.c.execute(c) == BadArgs);
   c = dispense(); c.slowPctX10 = 1001; assert(r.c.execute(c) == BadArgs);
   assert(r.c.execute(cmd(99)) == InvalidCommand);
@@ -306,7 +306,7 @@ static void testPendingFaultGuards() {
   scale.hw.input.leak1 = true; scale.hw.readOk = false;
   scale.advance(50);
   assert(scale.c.fault() == ScaleFault && !scale.hw.active);
-  Rig timeout; auto run = dispense(); run.timeoutS = 4;
+  Rig timeout; auto run = dispense(); run.timeoutX10 = 40;
   assert(timeout.c.execute(run) == None); timeout.advance(3250);
   timeout.hw.input.motorFault = true; timeout.advance(750);
   assert(timeout.c.fault() == Timeout && !timeout.hw.active);
@@ -487,6 +487,16 @@ static void testModbus() {
   assert(transact(x, frame({99,0}), out) == 27 && out[6] == InvalidCommand);
   assert(transact(x, frame({1,0}, 0x109, 2), out) == 9);
   assert(out[3] == 3 && out[4] == 0 && out[6] == 1);  // Firmware 0x0300, enabled.
+  // Modbus timeouts are still in seconds. Reject large words before conversion.
+  for (uint16_t seconds : {0, 601, 6555, 65535}) {
+    Rig bad;
+    assert(transact(bad, frame({Dispense,1,24,1000,900,980,seconds}), out) == 27);
+    assert(out[6] == BadArgs && !bad.hw.saves && !bad.hw.armedScale);
+  }
+  Rig dose;
+  assert(transact(dose, frame({Dispense,1,24,1000,900,980,4}), out) == 27 && out[6] == None);
+  dose.advance(3999); assert(dose.hw.active == 4);
+  dose.advance(1); assert(dose.c.fault() == Timeout && !dose.hw.active);
 }
 static void testReceiveAndCli() {
   RtuReceiver rx;
@@ -499,10 +509,19 @@ static void testReceiveAndCli() {
                         "trigger s1 1", "trigger 45 1", "dispense Milk2 10.5 50 20 30",
                         "STATUS", "clear", "abort", "rinse 1.0"}) assert(parseCli(s, c));
   assert(parseCli("trigger 25 1", c) && c.motorId == 32);
+  for (const char* s : {"dispense sauce4 100 90 98 20", "dispense sauce4 100.0 90.0 98.0 20.0"}) {
+    assert(parseCli(s, c) && c.motorId == 24);
+    assert(c.targetX10 == 1000 && c.slowPctX10 == 900 && c.softPctX10 == 980 && c.timeoutX10 == 200);
+  }
+  for (const char* s : {"trigger s4 20", "trigger s4 20.0", "rinse 20", "rinse 20.0"})
+    assert(parseCli(s, c) && c.durationX10 == 200);
+  assert(parseCli("dispense s4 100.5 90.1 98.9 20.5", c) && c.targetX10 == 1005 &&
+         c.slowPctX10 == 901 && c.softPctX10 == 989 && c.timeoutX10 == 205);
   for (const char* s : {"trigger Sauce16 1", "trigger Milk8 1", "trigger 47 1", "trigger m1 -1", "trigger m1 nan",
                         "trigger m1 1junk", "trigger m1 1.01", "trigger m1 1 xyz", "status extra",
                         "rinse 99999999999999999999999", "rinse +1", "rinse 1e2", "rinse 1.",
-                        "dispense m1 10 50 50 1.5", "trigger m1 1 s extra", ""}) assert(!parseCli(s, c));
+                        "dispense m1 10 50 50 1.55", "dispense m1 10 50 50 20.",
+                        "dispense s4.0 100 90 98 20", "trigger m1 1 s extra", ""}) assert(!parseCli(s, c));
   LineReceiver line;
   for (char b : std::vector<char>(200, 'x')) assert(!line.feed(b));
   assert(line.feed('\n') && line.invalid()); line.reset();
@@ -613,7 +632,7 @@ static void testBuzzerRunsAndStops() {
   }
   for (Error reason : {Aborted, ScaleFault, Timeout}) {
     Rig r;
-    auto op = dispense(); op.timeoutS = 1;
+    auto op = dispense(); op.timeoutX10 = 10;
     assert(r.c.execute(op) == None);
     if (reason == Aborted) {
       uint8_t out[27];
@@ -900,6 +919,7 @@ static void testUsbHelpFaultsAndInvalid() {
   Rig r; UsbConsole usb(r.c); usb.begin();
   const auto boot = drainUsb(usb);
   assert(boot.find("<motor> = Sauce1..15 or Milk1..7\r\n") != std::string::npos);
+  assert(boot.find("For g, % and s, 20 = 20.0. Check status for completion.") != std::string::npos);
   assert(boot.find("Boot | IDLE\r\n") != std::string::npos);
   assert(boot.find("kind=") == std::string::npos);
   assert(!r.hw.starts && r.hw.relays == 1 && r.hw.high && !r.hw.armedTarget && !r.c.busy());
@@ -974,7 +994,7 @@ static void testResetAndOperatorConsole() {
   }
   Rig dose; UsbConsole display(dose.c); display.begin(); drainUsb(display);
   feedUsb(display, "dispense Milk1 120 50 50 45\n");
-  assert(drainUsb(display) == "dispense accepted | motor=Milk1 | target=120.0 g | timeout=45 s\r\n");
+  assert(drainUsb(display) == "dispense accepted | motor=Milk1 | target=120.0 g | timeout=45.0 s\r\n");
   dose.advance(3250); dose.hw.sample.weightX10 = 123; dose.advance(50);
   feedUsb(display, "status\n");
   assert(drainUsb(display) == "RUNNING | speed=HIGH | motor=Milk1 | weight=12.3 g | elapsed=3.3 s | Sauce scale=not checked | Milk scale=ready\r\n");
@@ -992,6 +1012,24 @@ static void testResetAndOperatorConsole() {
   assert(drainUsb(warning) == "FAULT LeakFault | Manual HIGH blocked\r\n");
 }
 static void testScaleStatusAndReadyStart() {
+  for (const char* s : {"dispense sauce4 100 90 98 20\n", "dispense sauce4 100.0 90.0 98.0 20.0\n"}) {
+    Rig whole; UsbConsole monitor(whole.c);
+    feedUsb(monitor, s);
+    assert(drainUsb(monitor) == "dispense accepted | motor=Sauce4 | target=100.0 g | timeout=20.0 s\r\n");
+    whole.advance(19999); assert(whole.hw.active == 4);
+    whole.advance(1); assert(whole.c.fault() == Timeout && !whole.hw.active);
+  }
+  Rig fractional(true, UINT32_MAX - 900);
+  UsbConsole console(fractional.c);
+  for (const char* invalid : {"dispense s4 100 90 98 0.9\n","dispense s4 100 90 98 600.1\n"}) {
+    feedUsb(console, invalid);
+    assert(drainUsb(console) == "dispense rejected | BadArgs\r\n" && !fractional.hw.saves);
+  }
+  feedUsb(console, "dispense s4 100.5 90 98 3.5\n");
+  assert(drainUsb(console) == "dispense accepted | motor=Sauce4 | target=100.5 g | timeout=3.5 s\r\n");
+  fractional.advance(3499); assert(fractional.hw.active == 4);
+  fractional.advance(1); assert(fractional.c.fault() == Timeout && !fractional.hw.active);
+
   Rig r; UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
   r.hw.connections[0] = ScaleState::NoReply;
   feedUsb(usb, "status\n");
@@ -999,7 +1037,7 @@ static void testScaleStatusAndReadyStart() {
   assert(!r.hw.saves && !r.hw.starts && !r.hw.armedScale && !r.hw.cancels);
   r.hw.readyAfterMs = 350;
   feedUsb(usb, "dispense sauce4 100 90 98 20\n");
-  assert(drainUsb(usb) == "dispense accepted | motor=Sauce4 | target=100.0 g | timeout=20 s\r\n");
+  assert(drainUsb(usb) == "dispense accepted | motor=Sauce4 | target=100.0 g | timeout=20.0 s\r\n");
   assert(r.hw.armedScale == 2 && r.hw.armedTarget == 1000 && r.hw.saves == 1);
   feedUsb(usb, "@status\n");
   assert(drainUsb(usb).find("sauce_scale=waiting milk_scale=unchecked") != std::string::npos);

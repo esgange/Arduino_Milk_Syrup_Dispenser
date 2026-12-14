@@ -88,6 +88,17 @@ USB reply. See [all beep patterns](README.md#mega-buzzer-codes).
 
 ### Reading replies
 
+The startup guide explains the number format. For grams, percentages and
+seconds, the Mega treats `20` and `20.0` identically. You can also use one
+decimal place, as in `20.5`. A USB dispense timeout can be 1.0–600.0 s.
+Motor selectors still use whole numbers.
+
+For example, `dispense Sauce4 100 90 98 20` and
+`dispense Sauce4 100.0 90.0 98.0 20.0` represent the same request.
+Send one command only. The acceptance reply should read
+`dispense accepted | motor=Sauce4 | target=100.0 g | timeout=20.0 s`.
+Use `status` to check completion.
+
 | Example reply | Meaning |
 | --- | --- |
 | `IDLE \| speed=LOW \| Sauce scale=online \| Milk scale=no reply` | The controller is idle. Only the Sauce scale answered. |

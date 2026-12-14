@@ -15,7 +15,7 @@ static const char kHelpText[] =
     "trigger <motor> <seconds> [speed] (LOW, speed=HIGH)\r\n"
     "rinse <seconds> (HIGH, 0.1-600 s)\r\n"
     "dispense <motor> <grams> <slowPct> <softPct> <timeout_s>\r\n"
-    "One decimal max. Integer timeout. Poll status for completion.\r\n";
+    "For g, % and s, 20 = 20.0. Check status for completion.\r\n";
 
 static const char* commandName(uint16_t opcode) {
   switch (opcode) {
@@ -202,7 +202,8 @@ void UsbConsole::operatorReply(const Command& c, const char* name, const char* p
   }
   // The controller stores tenths. Render fixed-point decimals without AVR float printf.
   if (c.opcode == Dispense)
-    append(" | target=%u.%u g | timeout=%u s", c.targetX10 / 10U, c.targetX10 % 10U, c.timeoutS);
+    append(" | target=%u.%u g | timeout=%u.%u s", c.targetX10 / 10U, c.targetX10 % 10U,
+           c.timeoutX10 / 10U, c.timeoutX10 % 10U);
   else if (start) {
     append(" | duration=%u.%u s", c.durationX10 / 10U, c.durationX10 % 10U);
     if (c.opcode == Trigger) append(" | speed=%s", c.flags ? "HIGH" : "LOW");

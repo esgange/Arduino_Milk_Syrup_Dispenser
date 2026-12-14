@@ -1,9 +1,10 @@
 # Mega 0x0300 upgrade and recovery
 
 **Install matching firmware on the Mega and both scales before dispensing.**
-The USB commands and 500 g calibration procedure are unchanged. Each
-`dispense` uses the requested target and its own `timeout_s` (1–600 whole
-seconds). This includes tare, the speed change and final settling. There
+The 500 g calibration procedure is unchanged. Each `dispense` uses its
+requested target and its own timeout of 1–600 seconds. USB accepts whole
+seconds or tenths. The Modbus `timeout_s` register uses whole seconds.
+The timeout includes tare, the speed change and final settling. There
 is no additional cup capacity setting or per-recipe timeout.
 
 ## Prepare the boards
