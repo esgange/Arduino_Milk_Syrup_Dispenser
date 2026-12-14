@@ -6,7 +6,9 @@ For the current USB workflow, start with [USB control, manual Arduino IDE upload
 
 The [14 December upload record](BOARD-REFERENCE-20261214.md#scale-status-and-tare-update)
 confirms the Mega update with scale status and feedback-based tare timing.
-Neither scale answered the two USB `status` checks at upload time.
+After the signal wires were corrected, the [Sauce scale answered all 20
+status checks](BOARD-REFERENCE-20261214.md#sauce-connection-verified).
+The Milk connection remains unverified.
 The previous Mega One-Shot firmware used the same motor pins with 14 Sauce and 8 Milk channels.
 Check the physical connections from channel 15 onward before powered tests.
 Channel 15 on D31 is now Sauce15 and Milk1 starts on D33.

@@ -1,5 +1,23 @@
 # Mega serial reference · 14 December 2026
 
+## Sauce connection verified
+
+On 14 December 2026 at 14:25 Dubai time, after the operator corrected
+the crossed signal wires, the Mega received **20 valid Sauce replies in
+20 consecutive `status` checks** at one-second intervals. All replies
+from `0x2B` passed the nine-byte length, protocol version and checksum
+checks. The controller stayed idle for all 18 checks at HIGH and the
+last two at LOW.
+
+```text
+IDLE | speed=LOW | Sauce scale=online | Milk scale=no reply
+```
+
+Only the Sauce link was under test. The Mega and Nano Every ran their
+restored firmware. No firmware or calibration changes were needed.
+This check covered I²C reads only. It did not exercise a tare, weight
+accuracy, dispensing or motor operation.
+
 ## Sauce I²C diagnosis
 
 On 14 December 2026, with motor power disconnected, the Mega and Sauce
