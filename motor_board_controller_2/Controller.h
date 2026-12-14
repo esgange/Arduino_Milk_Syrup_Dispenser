@@ -35,7 +35,7 @@ enum class ScaleState : uint8_t {
   Waiting, Taring, Ready
 };
 enum class ScaleIssue : uint8_t {
-  None, TareRequest, TareTimeout, Read, DoseMismatch, Measurement, Stale, Zero
+  None, TareRequest, TareTimeout, Read, DoseMismatch, Measurement, Stale, PreStartCutoff
 };
 class Hardware {
  public:

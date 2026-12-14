@@ -1081,6 +1081,60 @@ static void testScaleStatusAndReadyStart() {
   feedUsb(debug, "clear\n"); drainUsb(debug);
   assert(fail.c.scaleIssue() == ScaleIssue::None && !fail.hw.starts);
 }
+static void testZeroRetry() {
+  // Disturb the scale during motor-off delay, at relay selection, and on
+  // the exact fresh sample that would otherwise enable the motor.
+  for (uint32_t at : {3150u, 3200u, 3250u}) {
+    Rig r(true, UINT32_MAX - 3700);
+    auto c = dispense(24);
+    c.seq = 1;
+    assert(r.c.execute(c, true) == None);
+    r.advance(at - 1);
+    r.hw.sample.weightX10 = 3; r.advance(1);
+    assert(r.c.phase() == Phase::Taring && r.c.fault() == None && !r.hw.starts);
+    assert(!r.hw.sounding && r.c.weight() == 3 && r.hw.armedScale == 2);
+    assert(r.c.execute(c, true) == Busy && r.c.execute(cmd(Clear)) == Busy);
+    r.hw.sample.weightX10 = 2; r.advance(100);  // Two good readings.
+    r.hw.frozen = true; r.advance(50);       // A duplicate must not count.
+    assert(r.c.phase() == Phase::Taring && !r.hw.high);
+    r.hw.frozen = false;
+    r.hw.sample.weightX10 = 3; r.advance(50);  // Start the count over again.
+    r.hw.sample.weightX10 = 0; r.advance(149);
+    assert(!r.hw.starts && r.c.phase() == Phase::Taring);
+    r.advance(1); assert(r.c.phase() == Phase::DeadTime);
+    r.advance(149); assert(!r.hw.starts);
+    r.advance(1); assert(r.hw.starts == 1 && r.hw.active == 4 && r.hw.high);
+    assert(!r.hw.cancels && r.hw.saves == 1 && r.c.nextId() == 2 && r.c.lastModbusId() == 1);
+  }
+  Rig timeout;
+  auto c = dispense(); c.timeoutX10 = 34;
+  assert(timeout.c.execute(c) == None); timeout.advance(3200);
+  timeout.hw.sample.weightX10 = 3; timeout.advance(199);
+  assert(timeout.c.phase() == Phase::Taring && !timeout.hw.starts);
+  timeout.advance(1); assert(timeout.c.fault() == Timeout && !timeout.hw.starts);
+  Rig noisy; assert(noisy.c.execute(dispense()) == None); noisy.advance(3200);
+  noisy.hw.sample.weightX10 = 3; noisy.advance(1799);
+  assert(noisy.c.phase() == Phase::Taring && !noisy.hw.starts && !noisy.hw.high);
+  noisy.advance(1); assert(noisy.c.scaleIssue() == ScaleIssue::TareTimeout && !noisy.hw.starts);
+  Rig stop; assert(stop.c.execute(dispense()) == None); stop.advance(3200);
+  stop.hw.sample.weightX10 = 3; stop.advance(50);
+  assert(stop.c.execute(cmd(Abort)) == Aborted);
+  stop.hw.sample.weightX10 = 0; stop.advance(1000);
+  assert(!stop.hw.starts && stop.hw.cancels == 1 && stop.c.fault() == Aborted);
+  Rig stale; assert(stale.c.execute(dispense()) == None); stale.advance(3200);
+  stale.hw.sample.weightX10 = 3; stale.advance(50);
+  stale.hw.frozen = true; stale.advance(250);
+  assert(stale.c.scaleIssue() == ScaleIssue::Stale && !stale.hw.starts);
+  Rig hit; assert(hit.c.execute(dispense()) == None); hit.advance(3200);
+  hit.hw.sample.flags |= scale_v2::Hit; hit.advance(50);
+  assert(hit.c.fault() == ScaleFault && hit.c.scaleIssue() == ScaleIssue::PreStartCutoff && !hit.hw.starts);
+  Rig cutoff; assert(cutoff.c.execute(dispense()) == None); cutoff.advance(2999);
+  cutoff.hw.sample.weightX10 = 1000; cutoff.advance(1);
+  UsbConsole console(cutoff.c);
+  feedUsb(console, "status\n");
+  assert(drainUsb(console).find("FAULT ScaleFault | cutoff reached before motor start") == 0);
+  assert(!cutoff.hw.starts);
+}
 static void testFreshSamples() {
   for (uint32_t stopAt : {0u, 3050u, 3100u, 3250u, 3300u}) {
     Rig r; assert(r.c.execute(dispense()) == None);
@@ -1109,9 +1163,6 @@ static void testFreshSamples() {
   tare.hw.sample.flags = 0; tare.advance(4999);
   assert(!tare.hw.starts && tare.c.busy());
   tare.advance(1); assert(tare.c.fault() == ScaleFault);
-  Rig unexpected; assert(unexpected.c.execute(dispense()) == None);
-  unexpected.advance(3200); unexpected.hw.sample.weightX10 = 3;
-  unexpected.advance(50); assert(unexpected.c.fault() == ScaleFault && !unexpected.hw.starts);
   // Installed v2 Nanos keep Under set even after the weight turns positive.
   Rig legacy;
   legacy.hw.sample.flags |= scale_v2::Under;
@@ -1287,6 +1338,6 @@ int main(int argc, char** argv) {
   testBuzzerStartupAndUsb(); testBuzzerRunsAndStops(); testBuzzerRepeatingAlarms();
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
-  testResetAndOperatorConsole(); testFreshSamples(); testTransactions(); testLongUptimeAndFragments(); testJournal();
-  puts("PASS: 30 test groups, including scale status, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
+  testResetAndOperatorConsole(); testZeroRetry(); testFreshSamples(); testTransactions(); testLongUptimeAndFragments(); testJournal();
+  puts("PASS: 31 test groups, including zero retries, scale status, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
 }

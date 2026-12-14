@@ -127,6 +127,14 @@ The other scale shows `not checked`. Trigger and rinse skip both probes.
 If a scale reports an old dose while idle (`in use`), diagnostic reads of
 that address pause for 1.2 s to let the Nano expire the dose.
 
+If a 100 g dose reads 0.3 g just before motor start, the Mega goes back to
+`TARING` and waits for three fresh readings at or below 0.2 g. Keep the cup
+still and leave the command running. The Mega repeats the relay delays
+before starting. The original 5 s tare deadline and dispense timeout still
+apply. The scale can show `ready` during this check because it is already
+providing valid weights. A pre-start target hit or cutoff reports
+`cutoff reached before motor start`.
+
 A failed tare request can produce
 `dispense rejected | ScaleFault | Sauce scale tare request failed`.
 Another start while that fault is latched reports `(latched)`. A later
@@ -306,9 +314,9 @@ make stress
 make compile
 ```
 
-The C++ suite runs 30 test groups against Controller, Protocol and UsbConsole
+The C++ suite runs 31 test groups against Controller, Protocol and UsbConsole
 under ASan/UBSan. These cover 60,000 malformed/random Modbus frames, USB reply
-preservation, scale status, early and late tare completion, the slowdown rest,
+preservation, scale status, tare completion and zero retries, the slowdown rest,
 immediate abort, Busy rejection, beep timing, alarm priority, independent input
 debounce, timer wrap and fault cases.
 The integrated simulation runs the Mega and Nano sketches together with simulated

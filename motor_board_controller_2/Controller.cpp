@@ -373,14 +373,19 @@ bool Controller::pollScale(bool& fresh) {
   lastFresh_ = lastPoll_;
   weight_ = sample.weightX10;
   const bool hit = (sample.flags & scale_v2::Hit) || weight_ >= stopAt_;
-  if (phase_ == Phase::Taring) {
-    // The selected Nano publishes Ready + Healthy only after its tare and
-    // first filtered reading. Count distinct near-zero samples immediately.
-    if (hit) return failScale(ScaleIssue::Zero);
-    zeros_ = weight_ <= kTareToleranceX10 ? zeros_ + 1 : 0;
-    if (zeros_ >= kTareZeroSamples) switchRail(slowAt_ != 0);
-  } else if (!runStarted_ && (hit || weight_ > kTareToleranceX10)) {
-    return failScale(ScaleIssue::Zero);
+  if (!runStarted_) {
+    if (hit) return failScale(ScaleIssue::PreStartCutoff);
+    if (weight_ > kTareToleranceX10) {
+      // Discard a pending start, even on the last relay-settling sample.
+      // Keep the same tare, dose ID, freshness checks and original deadlines.
+      zeros_ = 0;
+      if (phase_ != Phase::Taring) {
+        phase_ = Phase::Taring;
+        phaseAt_ = lastPoll_;
+      }
+    } else if (phase_ == Phase::Taring && ++zeros_ >= kTareZeroSamples) {
+      switchRail(slowAt_ != 0);
+    }
   } else if (phase_ != Phase::Finishing && hit) {
     hw_.outputsOff();
     phase_ = Phase::Finishing;

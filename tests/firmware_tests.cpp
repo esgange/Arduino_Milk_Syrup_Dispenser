@@ -73,6 +73,26 @@ void checkReading(uint16_t tenths, const char* digits, bool decimal) {
     assert(nano::g_glyph[i] == glyph && nano::g_dp[i] == (decimal && i == 1));
   }
 }
+void testZeroRetry() {
+  nano::grams = 150; step(200);  // Existing cup and ingredients.
+  const unsigned before = starts, sauceWrites = Wire.writes[1], milkWrites = Wire.writes[0];
+  Serial.send("dispense sauce4 100 90 98 20\n");
+  for (int i = 0; i < 1000 && controller.phase() != Phase::RelaySettle; ++i) step(1);
+  assert(controller.phase() == Phase::RelaySettle && starts == before);
+  const auto dose = nano::g_dose;
+  nano::updateWeight(0.3f); step(50, false, false);
+  assert(controller.phase() == Phase::Taring && !controller.fault() && starts == before);
+  assert(controller.weight() == 3 && !pins[A4]);
+  Serial.send("status\n"); step(20);
+  assert(Serial.output.find("TARING | speed=HIGH | motor=Sauce4") != std::string::npos);
+  step(700);
+  assert(starts == before + 1 && pins[5] && controller.weight() == 0);
+  assert(nano::g_dose == dose && Wire.writes[1] == sauceWrites + 1 && Wire.writes[0] == milkWrites);
+  nano::grams = 250; step(900);
+  assert(!pins[5] && controller.phase() == Phase::Idle && controller.weight() == 1000);
+  assert(Wire.writes[1] == sauceWrites + 2 && !nano::g_dose && starts == before + 1);
+  clear();
+}
 void testDisplayAndDispense() {
   Serial.send("dispense Sauce4 100.5 0 50 15\n"); step(270);
   assert(nano::g_job == nano::Reading && nano::g_dose && !nano::g_sample);
@@ -151,6 +171,7 @@ int main() {
   const unsigned stopped = starts;
   step(700, false, false); assert(stopped == starts); checkStopped(); clear();
   start(999); step(3600); nano::grams = 1100; step(200); checkStopped(); clear();
+  testZeroRetry();
   testDisplayAndDispense();
   start(); Wire.corrupt = true; step(100); checkStopped(); Wire.corrupt = false; clear();
   start(); Wire.legacy = true; step(100); checkStopped(); Wire.legacy = false; clear();

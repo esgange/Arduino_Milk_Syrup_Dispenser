@@ -103,7 +103,7 @@ static const char* scaleIssueName(ScaleIssue issue) {
     case ScaleIssue::DoseMismatch: return "wrong dose ID";
     case ScaleIssue::Measurement: return "invalid measurement";
     case ScaleIssue::Stale: return "stale reading";
-    case ScaleIssue::Zero: return "weight above zero tolerance";
+    case ScaleIssue::PreStartCutoff: return "cutoff reached before motor start";
     default: return "fault";
   }
 }
