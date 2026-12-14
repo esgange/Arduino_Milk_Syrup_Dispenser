@@ -1,5 +1,40 @@
 # Mega serial reference · 14 December 2026
 
+## Scale status and tare update
+
+On 14 December 2026 at 14:05 Dubai time, the Mega 2560 received the modular
+firmware from [`c24ad10`](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/commit/c24ad10ab7d9a069b415e22926ea0711bdaf7c36).
+The operator confirmed motor power off, controls idle and scales powered.
+This update adds [scale feedback to USB `status`](USB_TESTING.md#checking-the-scales-with-status)
+and starts relay sequencing after the selected scale confirms tare and the
+Mega verifies three fresh near-zero readings.
+
+- The controller, integrated Mega and Nano simulation and Python tests passed.
+  The Mega reported signature `0x1e9801`. Flash and EEPROM backups passed
+  Intel HEX checks. The previous application matched `1308bca`.
+- Arduino CLI wrote and verified 23,628 application bytes. The HEX SHA-256
+  was `3f7bf101cc1e018d00e17dcbd097c5d152c3969176490b526d30005c5b328f1d`.
+  Backups, firmware image, checksums and logs are stored locally in
+  `.tools/backups/mega-before-upload-20261214-JTvAQp/`.
+
+After a USB reset the Mega reported the following at 115200 baud. The
+host sent only the two requests marked with `>`.
+
+```text
+Boot | IDLE
+Manual speed=HIGH
+> status
+IDLE | speed=HIGH | Sauce scale=no reply | Milk scale=no reply
+Manual speed=LOW
+> status
+IDLE | speed=LOW | Sauce scale=no reply | Milk scale=no reply
+```
+
+The speed reports arrived 19.58 seconds apart. Neither Sauce (`0x2B`)
+nor Milk (`0x2A`) returned any bytes on either check. The cause remains
+unconfirmed. Neither scale was programmed. No motor or tare command was
+sent, so dispensing and tare timing on the physical boards remain unverified.
+
 ## Buzzer and fault debounce upload
 
 On 14 December 2026 at 13:36 Dubai time, the Mega 2560 received the modular
