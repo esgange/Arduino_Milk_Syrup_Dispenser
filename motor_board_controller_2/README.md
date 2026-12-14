@@ -11,6 +11,10 @@ but the ingredient names differ from channel 15 onward. Its revision is unknown.
 
 ## Status and motor enable
 
+Before unattended use, review the [continuous operation audit](CONTINUOUS-OPERATION-AUDIT-20261214.md).
+It documents stale scale readings, delayed timed starts and two rollover issues
+reproduced in simulation.
+
 `BoardConfig.h` now sets `kHardwareCommissioned = true`, at the user's request for a motor-enabled build. Dispense, trigger, and rinse are available over Modbus and USB, subject to normal argument validation, healthy inputs, fault latches, and the single-actuator interlock. This flag is software permission, **not proof of electrical qualification**.
 
 Setting the flag back to `false` and rebuilding restores communications-only operation: starts return `HardwareLocked` (error 9, unless another validation/fault condition takes precedence). The firmware has no remote command to change this setting.

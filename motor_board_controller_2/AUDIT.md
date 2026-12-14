@@ -1,5 +1,9 @@
 # Motor Board Controller 2 — audit and implementation record
 
+See the [continuous operation audit](CONTINUOUS-OPERATION-AUDIT-20261214.md)
+for the December rollover, overflow, communications and fault recovery tests
+on the Mega and Nano Every.
+
 Date: 2026-11-05. Upstream: [esgange/Arduino_Milk_Syrup_Dispenser](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser), base commit `9d64201` (`major update`). Local branch: `motor-board-controller-2`.
 
 Scope: controller firmware and the interfaces needed to adapt it to the restored hardware. Original controller, reference master, scale, steam-wand sketches, and upstream PCB assets remain unchanged. This is not a complete audit of every peripheral firmware or an electrical certification.
