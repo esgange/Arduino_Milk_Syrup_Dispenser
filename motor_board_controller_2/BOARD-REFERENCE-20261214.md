@@ -1,5 +1,32 @@
 # Mega serial reference · 14 December 2026
 
+## USB decimal update and both scales online
+
+At 14:41 Dubai time on 14 December 2026 the Mega 2560 received
+[`1d510a7`](https://github.com/esgange/Arduino_Milk_Syrup_Dispenser/commit/1d510a7a7ce6f799ab78e1f7607c666a1be2ed18).
+The operator confirmed motor power off and controls idle. The previous
+application matched `c24ad10`. The programmer verified all 23,658 firmware
+bytes and confirmed that all 4,096 EEPROM bytes matched the backup.
+
+The startup guide and both 115200 baud status checks showed the following.
+
+```text
+For g, % and s, 20 = 20.0. Check status for completion.
+Boot | IDLE
+Manual speed=HIGH
+> status
+IDLE | speed=HIGH | Sauce scale=online | Milk scale=online
+Manual speed=LOW
+> status
+IDLE | speed=LOW | Sauce scale=online | Milk scale=online
+```
+
+Both scales returned valid I²C frames. Only the Mega was programmed.
+The host tests covered whole and fractional timeouts. The live check sent
+only `status` and did not test tare, weight accuracy or motor operation.
+Backups, the firmware image and logs are stored locally in
+`.tools/backups/mega-before-upload-20261214-L2RW8m/`.
+
 ## Sauce connection verified
 
 On 14 December 2026 at 14:25 Dubai time, after the operator corrected

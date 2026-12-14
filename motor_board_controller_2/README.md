@@ -4,11 +4,10 @@ Arduino Mega 2560 firmware for the restored Dispenser Motor Controller: **22 mot
 
 For the current USB workflow, start with [USB control, manual Arduino IDE upload, and testing](USB_TESTING.md). The optional [Python console](../tools/dispenser_usb.py) keeps one serial session open and distinguishes acceptance, completion, and faults.
 
-The [14 December upload record](BOARD-REFERENCE-20261214.md#scale-status-and-tare-update)
-confirms the Mega update with scale status and feedback-based tare timing.
-After the signal wires were corrected, the [Sauce scale answered all 20
-status checks](BOARD-REFERENCE-20261214.md#sauce-connection-verified).
-The Milk connection remains unverified.
+The [14 December USB decimal update](BOARD-REFERENCE-20261214.md#usb-decimal-update-and-both-scales-online)
+was verified on the Mega. Both Sauce and Milk answered `status` during
+startup HIGH and again after the change to LOW.
+
 The previous Mega One-Shot firmware used the same motor pins with 14 Sauce and 8 Milk channels.
 Check the physical connections from channel 15 onward before powered tests.
 Channel 15 on D31 is now Sauce15 and Milk1 starts on D33.
