@@ -1,5 +1,47 @@
 # Mega serial reference · 14 December 2026
 
+## Sauce I²C diagnosis
+
+On 14 December 2026, with motor power disconnected, the Mega and Sauce
+Nano Every were connected to the PC. USB identified both boards. The
+Nano loaded its calibration, but two sets of 20 Mega `status` checks
+returned `Sauce scale=no reply`. Milk was outside this test.
+
+- Both Nano Every builds (`arduino:megaavr:nona4809` with register emulation
+  on and off) matched the Sauce flash readback byte for byte. The compiled
+  address was `0x2B`. The Mega ran `c24ad10`.
+- With the motor outputs disabled, the temporary Mega test saw both lines
+  HIGH at rest. At 100 kHz and 50 kHz, all ten address checks per rate
+  returned address NACK and all reads returned zero bytes without a bus
+  timeout. Three slower software checks also returned NACK.
+- With the original Mega code restored, a temporary Nano program sampled
+  signal transitions during six `status` requests. **The clock reached A4
+  and data reached A5.** Using A4 as the clock decoded `0x55` then `0x57`
+  in all six captures, the expected read bytes for `0x2A` then `0x2B`.
+  Using A5 as clock decoded neither address. In a separate test the Nano
+  I²C peripheral received zero callbacks across five requests at `0x2B`.
+  This localizes the reversal to the path between the boards. The exact
+  connector, cable or trace responsible was not determined.
+
+With power and USB disconnected, verify the two signal paths end to end.
+
+| Signal | Mega | Four-pin scale socket | Scale CN1 | Nano Every |
+| --- | --- | --- | --- | --- |
+| SDA (data) | D20 | Pin 3 | Pin 3 | A4 |
+| SCL (clock) | D21 | Pin 2 | Pin 2 | A5 |
+
+The restored motor design labels the four-pin sockets CN2 and CN3. The
+older PCB in the repository uses CN2 and CN4. Pin 1 is ground and pin 4
+carries the supply. Leave both unchanged. Check actual pin numbers and
+continuity at the board headers as connector views can be mirrored.
+
+Both boards were restored. The Mega verified all 23,628 program bytes
+and 4,096 EEPROM bytes. The Nano verified all 10,950 program bytes and
+256 EEPROM bytes against the fresh backup, preserving the current calibration.
+No motor, dispense or remote tare command was sent. Temporary images,
+captures and backups remain local in
+`.tools/backups/sauce-link-check-20261214-h4Tc0K/`.
+
 ## Scale status and tare update
 
 On 14 December 2026 at 14:05 Dubai time, the Mega 2560 received the modular
