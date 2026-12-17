@@ -2,8 +2,8 @@
 
 Use this sketch on the board with D4 direction and D2 CAN interrupt.
 It replaces the USB-only master for this installation. The Nano Every
-accepts standard Classic CAN requests and explicit USB commands. It owns
-Serial1 as the only RTU master. The [Mega](../motor_board_controller_2/README.md#modbus-rtu)
+accepts standard Classic CAN requests and explicit USB commands. It is the only
+RTU master. The [Mega](../motor_board_controller_2/README.md#modbus-rtu)
 is slave 1 and the [steam wand](../steam_wand_modbusRTU_slave/README.md)
 is slave 2. Both use 19200 8N1 and application commands over FC17 hex.
 
@@ -22,11 +22,17 @@ startup commands. Automatic polling is off. Only connect one master to RS-485.
 | D12 MISO | MCP2515 SO |
 | D8 | MCP2515 CS |
 | D2 | MCP2515 INT, active LOW |
-| D0 RX1 | MAX485 RO |
-| D1 TX1 | MAX485 DI |
+| D0 (PC5) | MAX485 DI, transmit on this board |
+| D1 (PC4) | MAX485 RO, receive on this board |
 | D4 | MAX485 DE and /RE tied together. HIGH sends, LOW receives |
 | USB Serial | Console and optional debug output |
 | Regulated 5 V and common GND | Nano Every, MCP2515/TJA1050 module and MAX485 |
+
+The table describes the assembled Barns master. Its startup banner should
+show `RS485 TX=D0 RX=D1 DE=D4`. For a board wired D1 to DI and D0 to RO,
+set `RS485_TX_ON_D0=0` and build again. That profile uses standard Serial1.
+The pin choice is fixed at compile time. Both profiles use the same RTU
+packets, commands, bus addresses, timeout and retry rules.
 
 Match CANH/CANL and RS-485 A/B polarity to the respective peers. Check
 the signal reference and termination at the two ends of each bus. Check
@@ -44,21 +50,22 @@ write retries. Settings apply to the entire RS-485 bus.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
+| RS485_TX_ON_D0 | 1 | 1 uses fitted D0 TX and D1 RX wiring. 0 uses D1 TX and D0 RX |
 | CAN_OSC_MHZ | 8 | 8 or 16 MHz crystal |
 | CAN_KBPS | 500 | 125, 250 or 500 kbps |
 | RequestId / ResponseId | 0x200 / 0x201 | Standard 11-bit identifiers |
 | Mega / Wand | 1 / 2 | Slave addresses. Keep the Python tool in sync if changed |
 | ENABLE_MODBUS_WRITES | 0 | Enables generic FC05 and FC06 only when set to 1 |
 | ENABLE_APPLIANCE_CONTROL | 1 in installation, 0 on bench | Enables explicit FC17 Mega and wand commands on USB and CAN. Set to 0 to allow status only |
-| MODBUS_BAUD | 19200 or 9600 | Optional explicit override |
+| MODBUS_BAUD | 19200 or 9600 | D0 transmission supports 19200 and 9600 |
 | READ_RETRIES | 0 | Extra attempts for reads and status, up to 10 |
 | ACTIVE_POLL_MS | 0 | Set e.g. 500 to poll accepted operations until terminal status and print replies on USB |
 | DEBUG_FRAMES | 0 | Set to 1 for CAN and RTU hex frames, timing, CRC and timeout counts |
 | CAN_LOOPBACK | 0 | Set to 1 to run one internal MCP2515 probe at boot. This probe is never forwarded to RTU |
 
 Tested with Arduino CLI 1.5.1, Arduino megaAVR Boards 1.8.8 and
-autowp-mcp2515 1.3.1. SPI and Serial1 come with the core. RTU runs directly
-on the ATmega4809 UART. No additional Modbus library is required.
+autowp-mcp2515 1.3.1. SPI and Serial1 come with the core. No additional
+serial or Modbus library is required.
 
 ```sh
 arduino-cli core install arduino:megaavr@1.8.8
@@ -225,9 +232,20 @@ The master drains late traffic and waits a full 200 ms after a failed
 exchange or a late byte before reusing the bus. Set LateGuardMs above the
 maximum expected late-response interval. Generic RTU reads do not carry
 a transaction ID. An arbitrarily late identical reply cannot be distinguished.
-FC17 replies additionally echo a sequence. The UART checks its transmit
-interrupt and hardware completion flag before returning D4 to receive.
-The RX interrupt only signals CAN activity. In the foreground the gateway
+FC17 replies additionally echo a sequence.
+
+### Serial timing on the assembled board
+
+The [ATmega4809 one-wire mode](https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega4808-09-DataSheet-DS40002173C.pdf#page=296)
+routes USART1 reception to PC4 (D1). The hardware transmitter stays disabled
+and D1 remains an input. Serial1 handles incoming bytes. Timer TCB0 clocks
+out a fixed 8N1 frame on PC5 (D0) with a short interrupt per bit. It releases
+D0 and drops D4 after the full stop bit. The timer runs only for a request.
+This build reserves TCB0, its level 1 interrupt priority and D6 PWM. The
+Arduino core uses TCB3 for the timebase. The standard pin profile uses
+hardware UART transmit completion for turnaround.
+
+The CAN interrupt only signals CAN activity. In the foreground the gateway
 drains the MCP2515, counts overflow flags and reinitializes after bus-off
 or stalled transmission. Lost CAN replies never trigger an RTU replay.
 Under sustained overload the fixed CAN and USB queues can drop messages.
@@ -257,6 +275,7 @@ python3 tools/gateway_can.py --channel can0 c.status
 
 | Check | Expected result |
 | --- | --- |
+| Simulated D0 transmit | Decode every byte value on D0, verify D1 stays input, D4 covers the stop bit and a stalled timer releases the bus |
 | Simulated FC01–06 | Packed coils, both register types, correct write echo or disabled status |
 | Wrong ID, short DLC, invalid fields, consecutive frames | Ignore unrelated frames, reject malformed data, return busy during RTU |
 | Corrupt CRC, wrong slave, exception, late response | Error 02, 07, 05 with exception, quarantine and recovery |

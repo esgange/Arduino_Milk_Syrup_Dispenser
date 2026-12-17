@@ -1,4 +1,5 @@
 #include "../CAN_Modbus_Gateway/Gateway.h"
+#include "../CAN_Modbus_Gateway/RtuPort.h"
 #include "../motor_board_controller_2/Protocol.h"
 #include <algorithm>
 #include <cassert>
@@ -6,7 +7,11 @@
 #include <string>
 
 uint64_t clockUs;
-bool driver;
+Pins VPORTC;
+Timer TCB0;
+Routes PORTMUX;
+ClockTrim SIGROW;
+Interrupts CPUINT;
 void (*irq)();
 Port Serial, Serial1;
 Uart uart;
@@ -40,6 +45,36 @@ struct MockHardware : mbc2::Hardware {
 };
 struct Rig {
   Gateway gateway;
+#if RS485_TX_ON_D0
+  // Drive the actual timer ISR. Decode the levels on PC5 independently so
+  // every RTU assertion below exercises the emitted 8N1 waveform.
+  Bytes frame;
+  unsigned bit = 0, ticks = 0;
+  void advanceTx(unsigned cycles) {
+    if (!TCB0.CTRLA) { ticks = 0; return; }
+    ticks += cycles;
+    while (TCB0.CTRLA && ticks > TCB0.CCMP) {
+      ticks -= TCB0.CCMP + 1;
+      assert(TCB0.INTCTRL && driving() && (VPORTC.DIR & PIN5_bm));
+      assert(!(VPORTC.DIR & PIN4_bm));
+      TCB0_INT_vect();
+      if (rtu::sent()) {
+        assert(!driving() && !(VPORTC.DIR & PIN5_bm) && bit == 0);
+        assert(!frame.empty());
+        Serial1.tx.push_back(frame);
+        frame.clear();
+        ticks = 0;
+        return;
+      }
+      assert(driving());
+      const bool value = VPORTC.OUT & PIN5_bm;
+      if (!bit) { assert(!value); frame.push_back(0); }
+      else if (bit == 9) assert(value);
+      else if (value) frame.back() |= 1 << (bit - 1);
+      bit = (bit + 1) % 10;
+    }
+  }
+#endif
   MockHardware hw;
   mbc2::Controller mega;
   explicit Rig(uint64_t boot=0) : mega(hw) {
@@ -47,21 +82,30 @@ struct Rig {
     incoming.clear(); outgoing.clear();
     Serial = Port(); Serial1 = Port(); uart = Uart(); flags = 0;
     gateway.begin();
+#if RS485_TX_ON_D0
+    assert(uart.CTRLB == USART_RXEN_bm && uart.CTRLA == (USART_LBME_bm | USART_RXCIE_bm));
+    assert(PORTMUX.USARTROUTEA == HWSERIAL1_MUX);
+    assert(TCB0.CCMP == (MODBUS_BAUD == 19200 ? 832 : 1666));
+    assert(uart.BAUD == (MODBUS_BAUD == 19200 ? 3333 : 6667));
+#endif
     mega.begin();
     run(1000);
-    assert(!driver && Serial1.tx.empty() && Serial.out.find("MCP2515 ready") != std::string::npos);
+    assert(!driving() && Serial1.tx.empty() && Serial.out.find("MCP2515 ready") != std::string::npos);
     Serial.out.clear();
   }
   void run(unsigned ms) {
     for (unsigned i=0; i<ms*10; ++i) {
+#if RS485_TX_ON_D0
+      advanceTx(1600);
+#endif
       clockUs += 100;
       gateway.service();
-      mega.tick(!driver);
+      mega.tick(!driving());
     }
   }
   void usb(std::string s) {
     for (char c : s+"\n") Serial.rx.push_back(c);
-    run(10);
+    run(20);
   }
   void can(Bytes b, uint32_t id = RequestId) {
     assert(b.size() <= 8);
@@ -71,9 +115,9 @@ struct Rig {
     incoming.push_back(f); irq();
   }
   void feed(const Bytes& b) {
-    assert(!driver);
+    assert(!driving());
     for (auto c : b) Serial1.rx.push_back(c);
-    run(10);
+    run(20);
   }
   void megaReply() {
     auto& tx = Serial1.tx.back();
@@ -100,14 +144,21 @@ static void generic() {
   h.run(10); assert(Serial1.tx.empty() && outgoing.empty());
   h.can({1,1,3,0,0,0,1,0});
   h.can({2,1,4,0,0,0,1,0});
+#if RS485_TX_ON_D0
+  h.run(2); h.expect({2,Busy,1,4}); assert(driving());
+  h.run(10);
+  assert(!driving());
+  assert(Serial1.tx.back() == Bytes({1,3,0,0,0,1,0x84,0x0a}));
+#else
   uart.STATUS = 0;
-  h.run(12); h.expect({2,Busy,1,4}); assert(driver);
+  h.run(12); h.expect({2,Busy,1,4}); assert(driving());
   assert(Serial1.tx.back() == Bytes({1,3,0,0,0,1,0x84,0x0a}));
   uart.STATUS = USART_TXCIF_bm;
   uart.CTRLA = USART_DREIE_bm;
-  h.run(1); assert(driver);
+  h.run(1); assert(driving());
   uart.CTRLA = 0;
-  h.run(1); assert(!driver);
+  h.run(1); assert(!driving());
+#endif
   h.feed(withCrc({1,3,2,0x12,0x34}));
   h.expect({1,0,1,3,0x12,0x34,0,0});
   h.can({3,7,4,0,1,0,2,0}); h.run(10);
@@ -237,8 +288,31 @@ static void cleaner() {
   h.usb("c.froth 65.5 60"); check({11,655,600});
   h.usb("c.clean 1 2 3"); check({12,10,20,30});
   h.can({10,2,23,0x8c,0,10,0,20}); h.can({10,2,23,12,0,30,0,0});
-  h.run(10); check({12,10,20,30}); h.expect({10,0,2,23,0,1,0,0});
+  h.run(15); check({12,10,20,30}); h.expect({10,0,2,23,0,1,0,0});
 }
+#if RS485_TX_ON_D0
+static void txStopAndCancel() {
+  Rig h;
+  uint8_t payload[MaxRequestBytes] = {};
+  assert(!rtu::send(payload, 0) && !rtu::canSend(MaxRequestBytes + 1));
+  for (unsigned pass=0; pass<10; ++pass) {
+    for (unsigned i=0; i<sizeof(payload); ++i) payload[i] = pass*sizeof(payload) + i;
+    digitalWrite(Direction,HIGH);
+    assert(rtu::send(payload,sizeof(payload)) && !rtu::canSend(1));
+    h.advanceTx((TCB0.CCMP+1)*10*sizeof(payload));
+    assert(driving() && !rtu::sent() && (VPORTC.OUT & PIN5_bm));
+    h.advanceTx(TCB0.CCMP+1);
+    assert(rtu::sent() && !driving() && Serial1.tx.back()==Bytes(payload,payload+sizeof(payload)));
+  }
+  // A stalled timer must not leave the transceiver driving the bus.
+  h.can({33,1,3,0,0,0,1,0}); h.run(1);
+  assert(driving());
+  clockUs += 201000;
+  h.gateway.service();
+  assert(!driving() && rtu::sent() && !TCB0.INTCTRL && !(VPORTC.DIR & PIN5_bm));
+  h.run(3); h.expect({33,Internal});
+}
+#endif
 int main() {
   if (CAN_LOOPBACK) {
     Log log;
@@ -256,6 +330,9 @@ int main() {
     h.can({2,1,6,0,1,0,2,0}); h.run(1000);
     h.expect({2,Timeout}); assert(Serial1.tx.size()==3);
   } else {
+#if RS485_TX_ON_D0
+    txStopAndCancel();
+#endif
     generic(); recovery();
     if (ENABLE_APPLIANCE_CONTROL) { devices(); cleaner(); legacyAndValidation(); }
     else {

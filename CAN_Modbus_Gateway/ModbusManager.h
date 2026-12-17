@@ -16,7 +16,7 @@ class ModbusManager {
   Step step_ = Idle;
   Log& log_;
   Request req_;
-  uint8_t tx_[27], rx_[35], txSize_ = 0, used_ = 0, retries_ = 0;
+  uint8_t tx_[MaxRequestBytes], rx_[35], txSize_ = 0, used_ = 0, retries_ = 0;
   bool invalid_ = false, guard_ = false;
   uint32_t lastUs_ = 0, sinceMs_ = 0, guardAt_ = 0;
   void build();

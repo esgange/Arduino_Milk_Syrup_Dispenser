@@ -52,6 +52,7 @@ void Gateway::begin() {
   log_.line("Nano Every | RTU %lu 8N1 | appliance control %s | FC05/06 %s",
       (unsigned long)MODBUS_BAUD, ENABLE_APPLIANCE_CONTROL ? "on" : "off",
       ENABLE_MODBUS_WRITES ? "on" : "off");
+  log_.line("RS485 TX=D%u RX=D%u DE=D%u", RS485_TX_ON_D0 ? 0U : 1U, RS485_TX_ON_D0 ? 1U : 0U, Direction);
   help();
 }
 void Gateway::help() {

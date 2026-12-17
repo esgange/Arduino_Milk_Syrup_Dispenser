@@ -2,6 +2,11 @@
 #include <stdint.h>
 
 // Barns installation. Override with compiler -D flags or change here.
+// This assembled master connects MAX485 DI to D0 and RO to D1.
+// Set to 0 on a board with the usual D1 TX / D0 RX connections.
+#ifndef RS485_TX_ON_D0
+#define RS485_TX_ON_D0 1
+#endif
 // BENCH_MODE=1 selects 9600 baud and disables appliance commands.
 #ifndef BENCH_MODE
 #define BENCH_MODE 0
@@ -32,6 +37,7 @@
 #endif
 
 namespace gw {
+constexpr uint8_t MaxRequestBytes = 27;
 constexpr uint8_t CanCs = 8, CanInt = 2, Direction = 4;
 constexpr uint32_t SpiClock = 4000000UL, UsbBaud = 115200UL;
 constexpr uint16_t RequestId = 0x200, ResponseId = 0x201;

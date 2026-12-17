@@ -1,4 +1,5 @@
 #include "ModbusManager.h"
+#include "RtuPort.h"
 
 namespace gw {
 uint16_t ModbusManager::crc(const uint8_t* bytes, uint8_t len) {
@@ -12,9 +13,7 @@ uint16_t ModbusManager::crc(const uint8_t* bytes, uint8_t len) {
 }
 
 void ModbusManager::begin() {
-  digitalWrite(Direction, LOW);
-  pinMode(Direction, OUTPUT);
-  Serial1.begin(MODBUS_BAUD, SERIAL_8N1);
+  rtu::begin();
   lastUs_ = micros();
 }
 void ModbusManager::build() {
@@ -76,7 +75,7 @@ Status ModbusManager::parse(Result& r) const {
 }
 
 bool ModbusManager::finish(Status status, Result& r) {
-  digitalWrite(Direction, LOW);
+  rtu::release();
   if (status == Timeout) ++timeouts;
   if (status == BadCrc) ++crcErrors;
   if (status != Ok && status != Exception) {
@@ -110,24 +109,22 @@ bool ModbusManager::service(Result& r) {
     if (step_ == Idle) return false;
     if (uint32_t(now - sinceMs_) > LateGuardMs + ResponseMs) return finish(Internal, r);
     if (guard_ || Serial1.available() || uint32_t(micros() - lastUs_) < GapUs ||
-        Serial1.availableForWrite() < txSize_) return false;
+        !rtu::canSend(txSize_)) return false;
     log_.frame("RTU TX", tx_, txSize_);
     digitalWrite(Direction, HIGH);
     lastUs_ = micros();
     step_ = Enable;
   } else if (step_ == Enable) {
     if (uint32_t(micros() - lastUs_) < DriverEnableUs) return false;
-    if (Serial1.write(tx_, txSize_) != txSize_) return finish(Internal, r);
+    if (!rtu::send(tx_, txSize_)) return finish(Internal, r);
     sinceMs_ = now;
     step_ = WaitTx;
   } else if (step_ == WaitTx) {
-    // Same conditions as megaAVR UartClass::flush(), sampled without waiting.
-    // The core clears TXCIF on each write, including writes from the DRE ISR.
-    if ((HWSERIAL1->CTRLA & USART_DREIE_bm) || !(HWSERIAL1->STATUS & USART_TXCIF_bm)) {
+    if (!rtu::sent()) {
       if (uint32_t(now - sinceMs_) >= ResponseMs) return finish(Internal, r);
       return false;
     }
-    digitalWrite(Direction, LOW);
+    rtu::release();
     step_ = Receive;
     sinceMs_ = now;
     lastUs_ = micros();

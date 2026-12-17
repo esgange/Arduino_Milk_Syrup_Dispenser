@@ -31,12 +31,13 @@ compile:
 GATEWAY := CAN_Modbus_Gateway
 GATEWAY_SRC := tests/gateway_tests.cpp $(wildcard $(GATEWAY)/*.cpp) $(filter-out %UsbConsole.cpp,$(CORE))
 GATEWAY_DEPS := $(GATEWAY_SRC) $(wildcard $(GATEWAY)/*.h tests/gateway/*.h motor_board_controller_2/*.h)
-GATEWAY_TESTS := build/gateway-default build/gateway-write build/gateway-retry build/gateway-loopback build/gateway-bench
+GATEWAY_TESTS := build/gateway-default build/gateway-uart build/gateway-write build/gateway-retry build/gateway-loopback build/gateway-bench
 
 .PHONY: test-gateway compile-gateway
 test-gateway: $(GATEWAY_TESTS)
 	@for t in $^; do echo "$$t"; ./$$t || exit 1; done
 
+build/gateway-uart: FLAGS = -DRS485_TX_ON_D0=0
 build/gateway-write: FLAGS = -DENABLE_MODBUS_WRITES=1
 build/gateway-retry: FLAGS = -DREAD_RETRIES=1 -DENABLE_MODBUS_WRITES=1
 build/gateway-loopback: FLAGS = -DCAN_LOOPBACK=1
