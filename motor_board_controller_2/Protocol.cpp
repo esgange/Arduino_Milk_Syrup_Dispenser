@@ -34,10 +34,14 @@ size_t processModbus(const uint8_t* data, size_t size, uint8_t* response,
   if (size < 13) return exception(response, data[1], 3);
   const uint16_t readStart = word(data + 2), readQty = word(data + 4);
   const uint16_t writeStart = word(data + 6), writeQty = word(data + 8);
-  if (!readQty || readQty > 13 || writeQty < 2 || writeQty > 7 ||
+  // Only an explicit full STATUS may probe scales. Keep every legacy range
+  // check in place for writes, especially starts with an invalid read window.
+  const bool details = readStart == 0x100 && readQty == 15 && size >= 17 &&
+                       writeQty == 2 && word(data + 11) == Status;
+  if (!readQty || (!details && readQty > 13) || writeQty < 2 || writeQty > 7 ||
       data[10] != 2 * writeQty || size != size_t(13 + 2 * writeQty))
     return exception(response, data[1], 3);
-  if (readStart < 0x100 || uint32_t(readStart) + readQty > 0x10D || writeStart != 0)
+  if (readStart < 0x100 || (!details && uint32_t(readStart) + readQty > 0x10D) || writeStart != 0)
     return exception(response, data[1], 2);
   if (capacity < size_t(5 + 2 * readQty)) return 0;
 
@@ -46,21 +50,24 @@ size_t processModbus(const uint8_t* data, size_t size, uint8_t* response,
   c.seq = word(data + 13);
   uint16_t expected = 2;
   switch (c.opcode) {
-    case Dispense: expected = 7; break;
+    case Dispense: case DispenseTenths: expected = 7; break;
     case Rinse: expected = 3; break;
     case Trigger: expected = 5; break;
     default: break;
   }
   if (writeQty != expected) return exception(response, data[1], 3);
-  if (c.opcode == Dispense) {
+  if (c.opcode == Dispense || c.opcode == DispenseTenths) {
     c.motorId = word(data + 15);
     c.targetX10 = word(data + 17);
     c.slowPctX10 = word(data + 19);
     c.softPctX10 = word(data + 21);
-    // Modbus still sends whole seconds. Check before scaling on 16-bit AVR.
+    // Opcode 10 still sends whole seconds. Check before scaling on 16-bit AVR.
     // An out-of-range timeout stays zero and fails command validation.
     const uint16_t seconds = word(data + 23);
-    if (seconds <= kMaxRunMs / 1000) c.timeoutX10 = seconds * 10U;
+    if (c.opcode == DispenseTenths) {
+      c.opcode = Dispense;
+      c.timeoutX10 = seconds;  // Already in tenths. Same validation as USB.
+    } else if (seconds <= kMaxRunMs / 1000) c.timeoutX10 = seconds * 10U;
   } else if (c.opcode == Trigger) {
     c.motorId = word(data + 15);
     c.durationX10 = word(data + 17);
@@ -68,8 +75,16 @@ size_t processModbus(const uint8_t* data, size_t size, uint8_t* response,
   } else if (c.opcode == Rinse) {
     c.durationX10 = word(data + 15);
   }
-  const Error error = controller.execute(c, true);
-  uint16_t regs[13];
+  const Error error = c.opcode == Beep ? controller.testBeep() : controller.execute(c, true);
+  uint16_t regs[15];
+  if (details) {
+    ScaleState scales[2];
+    controller.scaleStatus(scales);
+    regs[13] = (uint16_t(scales[0]) << 8) | uint16_t(scales[1]);
+    regs[14] = (uint16_t(controller.scaleIssue()) << 8) |
+               (controller.speedHigh() ? 1 : 0) | (controller.extraLow() ? 2 : 0) |
+               (controller.hasWeight() ? 4 : 0);
+  }
   controller.result(error, c.seq, regs);
   regs[11] = controller.nextId();
   regs[12] = controller.lastModbusId();

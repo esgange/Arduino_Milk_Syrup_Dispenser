@@ -1,3 +1,5 @@
+// Legacy USB-only board with MAX485 direction on D2.
+// Use CAN_Modbus_Gateway on the new Nano Every board (D4 direction, D2 CAN INT).
 
 
 #include <Arduino.h>

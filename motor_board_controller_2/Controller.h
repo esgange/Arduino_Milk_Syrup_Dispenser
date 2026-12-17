@@ -9,8 +9,8 @@ enum Error : uint16_t {
   HardwareLocked = 9, NotReady = 10, SequenceError = 11, LinkFault = 12, Interrupted = 13,
   OverLoad = 14
 };
-enum Opcode : uint16_t { Status = 1, Clear = 2, Abort = 3,
-                         Dispense = 10, Rinse = 11, Trigger = 12 };
+enum Opcode : uint16_t { Status = 1, Clear = 2, Abort = 3, Beep = 4,
+                         Dispense = 10, Rinse = 11, Trigger = 12, DispenseTenths = 13 };
 enum class Phase : uint8_t {
   Idle = 0, Taring = 1, DeadTime = 2, RelaySettle = 3,
   Running = 4, Finishing = 5, Fault = 6
@@ -100,7 +100,7 @@ class Controller {
   void tick(bool allowScaleIo = true);
   void enableEvents(bool enabled);
   bool nextEvent(Event& event);
-  Error testBeep();  // USB only, never a Modbus start.
+  Error testBeep();  // Shared USB/RTU test, never a motor start.
   void scaleStatus(ScaleState (&states)[2]);
   ScaleIssue scaleIssue() const { return scaleIssue_; }
   Error execute(const Command& command, bool modbus = false);

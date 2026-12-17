@@ -1,0 +1,268 @@
+#include "../CAN_Modbus_Gateway/Gateway.h"
+#include "../motor_board_controller_2/Protocol.h"
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <string>
+
+uint64_t clockUs;
+bool driver;
+void (*irq)();
+Port Serial, Serial1;
+Uart uart;
+SPIClass SPI;
+std::deque<can_frame> incoming, outgoing;
+uint8_t flags;
+using Bytes = std::vector<uint8_t>;
+using namespace gw;
+static Bytes withCrc(Bytes src) {
+  uint16_t crc = mbc2::crc16(src.data(), src.size());
+  src.push_back(crc); src.push_back(crc >> 8);
+  return src;
+}
+struct MockHardware : mbc2::Hardware {
+  uint16_t next = 1;
+  uint8_t scale = 0;
+  bool buzzer = false;
+  uint32_t nowMs() const override { return millis(); }
+  mbc2::Inputs inputs() override { return {}; }
+  void outputsOff() override {}
+  void outputOn(uint8_t) override {}
+  void selectRail(bool) override {}
+  void setBuzzer(bool on) override { buzzer = on; }
+  bool armScale(uint8_t s, uint16_t, uint16_t) override { scale = s; return true; }
+  void cancelScale(uint8_t, uint16_t) override {}
+  uint16_t restoreNextId() override { return next; }
+  bool saveNextId(uint16_t n) override { next = n; return true; }
+  mbc2::ScaleState readScale(uint8_t s, mbc2::ScaleSample&) override {
+    return s == 2 ? mbc2::ScaleState::Online : mbc2::ScaleState::NoReply;
+  }
+};
+struct Rig {
+  Gateway gateway;
+  MockHardware hw;
+  mbc2::Controller mega;
+  explicit Rig(uint64_t boot=0) : mega(hw) {
+    clockUs = boot;
+    incoming.clear(); outgoing.clear();
+    Serial = Port(); Serial1 = Port(); uart = Uart(); flags = 0;
+    gateway.begin();
+    mega.begin();
+    run(1000);
+    assert(!driver && Serial1.tx.empty() && Serial.out.find("MCP2515 ready") != std::string::npos);
+    Serial.out.clear();
+  }
+  void run(unsigned ms) {
+    for (unsigned i=0; i<ms*10; ++i) {
+      clockUs += 100;
+      gateway.service();
+      mega.tick(!driver);
+    }
+  }
+  void usb(std::string s) {
+    for (char c : s+"\n") Serial.rx.push_back(c);
+    run(10);
+  }
+  void can(Bytes b, uint32_t id = RequestId) {
+    assert(b.size() <= 8);
+    can_frame f = {};
+    f.can_id = id; f.can_dlc = b.size();
+    std::copy(b.begin(), b.end(), f.data);
+    incoming.push_back(f); irq();
+  }
+  void feed(const Bytes& b) {
+    assert(!driver);
+    for (auto c : b) Serial1.rx.push_back(c);
+    run(10);
+  }
+  void megaReply() {
+    auto& tx = Serial1.tx.back();
+    uint8_t result[35];
+    size_t n = mbc2::processModbus(tx.data(), tx.size(), result, sizeof(result), mega);
+    assert(n);
+    feed(Bytes(result, result+n));
+  }
+  void expect(Bytes data) {
+    assert(!outgoing.empty());
+    can_frame f = outgoing.front(); outgoing.pop_front();
+    assert(f.can_id == ResponseId && f.can_dlc == 8);
+    if (!std::equal(data.begin(), data.end(), f.data)) {
+      for (auto b : f.data) fprintf(stderr, "%02X ", b);
+      fprintf(stderr, "\n");
+    }
+    assert(std::equal(data.begin(), data.end(), f.data));
+  }
+};
+static void generic() {
+  Rig h;
+  h.can({0,1,3,0,0,0,1,0}, 0x201);
+  h.can({0,1,3,0,0,0,1,0}, 0x80000200);
+  h.run(10); assert(Serial1.tx.empty() && outgoing.empty());
+  h.can({1,1,3,0,0,0,1,0});
+  h.can({2,1,4,0,0,0,1,0});
+  uart.STATUS = 0;
+  h.run(12); h.expect({2,Busy,1,4}); assert(driver);
+  assert(Serial1.tx.back() == Bytes({1,3,0,0,0,1,0x84,0x0a}));
+  uart.STATUS = USART_TXCIF_bm;
+  uart.CTRLA = USART_DREIE_bm;
+  h.run(1); assert(driver);
+  uart.CTRLA = 0;
+  h.run(1); assert(!driver);
+  h.feed(withCrc({1,3,2,0x12,0x34}));
+  h.expect({1,0,1,3,0x12,0x34,0,0});
+  h.can({3,7,4,0,1,0,2,0}); h.run(10);
+  h.feed(withCrc({7,4,4,1,2,3,4})); h.expect({3,0,7,4,1,2,3,4});
+  h.can({4,7,1,0,1,0,32,0}); h.run(10);
+  h.feed(withCrc({7,1,4,0x81,2,3,4})); h.expect({4,0,7,1,0x81,2,3,4});
+  h.can({5,7,2,0,1,0,9,0}); h.run(10);
+  h.feed(withCrc({7,2,2,5,1})); h.expect({5,0,7,2,5,1,0,0});
+  for (uint8_t fc : {5,6}) {
+    h.can({6,9,fc,0,1,0xff,0,0}); h.run(10);
+    if (ENABLE_MODBUS_WRITES) {
+      h.feed(Serial1.tx.back()); h.expect({6,0,9,fc,0,1,0xff,0});
+    } else h.expect({6,Disabled,9,fc});
+  }
+  h.can({7,1,3,0,0,0,1,0}); h.run(10);
+  h.feed(withCrc({1,0x83,2})); h.expect({7,Exception,1,3,2});
+  size_t count = Serial1.tx.size();
+  for (Bytes req : std::vector<Bytes>{{1,0,1,0,0,0,1,0}, {1,248,1,0,0,0,1,0},
+      {1,2,1,0,0,0,33,0}, {1,2,3,0,0,0,0,0}, {1,2,4,0,0,0,3,0},
+      {1,2,3,255,255,0,2,0}, {1,2,4,0,0,0,1,1}, {1,1,5,0,0,0,1,0}, {1,1,1}}) {
+    h.can(req); h.run(2); h.expect({1,Invalid});
+  }
+  h.can({1,1,7,0,0,0,1,0}); h.run(2); h.expect({1,Unsupported});
+  assert(Serial1.tx.size()==count);
+}
+static void recovery() {
+  Rig h((uint64_t(UINT32_MAX)-1100)*1000);
+  h.can({1,1,3,0,0,0,1,0}); h.run(210);
+  h.expect({1,Timeout});
+  h.can({2,1,3,0,0,0,1,0}); h.run(15);
+  h.feed(withCrc({1,3,2,9,9})); // stale reply in quarantine
+  h.run(100); assert(Serial1.tx.size()==1 && outgoing.empty());
+  h.run(110); assert(Serial1.tx.size()==2);
+  h.feed({1,3,2,2,2,0,0}); h.expect({2,BadCrc});
+  h.run(250);
+  h.can({3,1,3,0,0,0,1,0}); h.run(10);
+  h.feed(withCrc({2,3,2,1,1})); h.expect({3,Unexpected});
+  h.run(250);
+  h.can({4,1,3,0,0,0,1,0}); h.run(10);
+  h.feed(withCrc({1,3,2,1,1})); h.expect({4,0});
+  flags = 0x80; irq(); h.run(2); assert(!flags);
+  flags = 0x20; irq(); h.run(2); flags = 0; h.run(1050);
+  h.usb("stats");
+  assert(Serial.out.find("overflow=1 bus off=1") != std::string::npos);
+  h.can({5,1,3,0,0,0,1,0}); h.run(10);
+  h.feed(withCrc({1,3,2,2,2})); h.expect({5,0});
+}
+static void legacyAndValidation() {
+  Rig h;
+  for (uint8_t i = 0; i < 22; ++i) {
+    const uint16_t id = mbc2::idFromChannel(i+1);
+    for (bool legacy : {true, false}) {
+      char line[48];
+      snprintf(line, sizeof(line), "%strigger %u 1.2 speed", legacy ? "d." : "",
+               legacy ? id : mbc2::kMotorPins[i]);
+      Request r;
+      assert(parseLine(line, r) && validate(r)==Ok && r.w[2]==id && r.w[3]==12 && r.w[4]==1);
+    }
+  }
+  for (auto bad : {"trigger s16 1", "dispense m1 1 1 1 0.9", "rinse 600.1",
+                   "trigger s1 1.02", "trigger 23 1", "c.clean 0 0 0", "c.off 1",
+                   "c.init -1", "d.trigger 18 1", "dispense s1 10 100.1 0 1"}) h.usb(bad);
+  assert(Serial1.tx.empty());
+  h.usb("status"); assert(Serial1.tx.back()[5] == 15);
+  h.feed(withCrc({1,0x97,3}));
+  assert(Serial1.tx.back()[5] == 13);
+  h.megaReply();
+  assert(Serial.out.find("Legacy Mega") != std::string::npos);
+  h.can({1,1,23,1,4,0,0,0}); h.run(10); h.megaReply();
+  h.expect({1,0,1,23,2,1,0,1});
+  h.usb("trigger milk1 1"); h.usb("abort"); h.megaReply();
+  assert(get16(&Serial1.tx.back()[11])==3 && h.hw.next==1);
+  h.megaReply();
+  assert(h.mega.fault()==mbc2::Aborted);
+}
+static void devices() {
+  Rig h;
+  h.usb("list"); h.usb("help"); assert(Serial1.tx.empty());
+  h.usb("status"); h.megaReply();
+  assert(Serial.out.find("Sauce scale=online | Milk scale=no reply") != std::string::npos);
+  h.usb("beep"); h.megaReply(); assert(h.hw.buzzer);
+  h.usb("dispense sauce4 100 90 98 20.5");
+  h.megaReply(); assert(get16(Serial1.tx.back().data()+11)==DoseTenths);
+  h.megaReply(); assert(h.hw.scale == 2 && h.hw.next == 2);
+  h.usb("abort"); h.megaReply(); assert(h.mega.fault()==mbc2::Aborted);
+  h.usb("d.clear"); h.megaReply(); assert(h.mega.fault()==mbc2::None);
+  h.can({3,1,23,1,2,0,0,0}); h.run(10); h.megaReply();
+  h.expect({3,0,1,23,0,2,0,0});
+  h.can({4,1,23,0x8a,0,2,24,0});
+  h.can({4,1,23,0x4a,3,232,3,132}); h.run(5);
+  h.can({4,1,23,10,3,212,0,200}); h.run(10);
+  h.megaReply();
+  auto tx = Serial1.tx.back();
+  assert(get16(&tx[11])==10 && get16(&tx[15])==24 && get16(&tx[23])==20);
+  h.megaReply(); h.expect({4,0,1,23,0,1,1,4});
+  h.can({5,1,23,3,0,0,0,0}); h.run(10); h.megaReply(); h.expect({5,0,1,23,8,6,6,4});
+  h.can({6,1,23,2,0,0,0,0}); h.run(10); h.megaReply(); h.expect({6,0});
+  h.can({7,1,23,11,0,2,0,20}); h.run(10); h.megaReply();
+  h.expect({7,Unexpected}); assert(h.hw.next == 3);
+  h.can({8,1,23,0x8c,0,3,11,1}); h.run(400); h.expect({8,Invalid});
+  h.can({9,1,23,0x8c,0,3,11,1});
+  h.can({9,1,23,12,0,20,0,0}); h.run(10); h.megaReply(); h.megaReply();
+  h.expect({9,0,1,23,0,1,2,16});
+  h.mega.begin(); h.run(510); h.usb("status"); h.megaReply();
+  const size_t before = Serial1.tx.size();
+  h.usb("rinse 1"); assert(Serial1.tx.size()==before);
+  h.usb("clear"); h.megaReply();
+  h.usb("rinse 1"); h.megaReply();
+  size_t sent = Serial1.tx.size();
+  h.run(1100); h.usb("rinse 1");
+  assert(sent == Serial1.tx.size()); // lost start response, never replay
+}
+static void cleaner() {
+  Rig h;
+  auto check = [&](std::vector<uint16_t> words) {
+    auto tx = Serial1.tx.back();
+    assert(tx[0]==2 && tx[1]==23 && tx[5]==6 && tx[9]==words.size()+1);
+    for (size_t i=0; i<words.size(); ++i)
+      assert(get16(&tx[11 + 2*(i ? i+1 : 0)]) == words[i]);
+    h.feed(withCrc({2,23,12,0,0,0,0,0,uint8_t(words[0]>=10),tx[13],tx[14],0,221,0,0}));
+  };
+  h.usb("c.status"); check({1});
+  h.usb("c.init 5"); check({10,50});
+  h.usb("c.abort"); check({3});
+  h.usb("c.clear"); check({2});
+  h.usb("c.off"); check({4});
+  h.usb("c.froth 65.5 60"); check({11,655,600});
+  h.usb("c.clean 1 2 3"); check({12,10,20,30});
+  h.can({10,2,23,0x8c,0,10,0,20}); h.can({10,2,23,12,0,30,0,0});
+  h.run(10); check({12,10,20,30}); h.expect({10,0,2,23,0,1,0,0});
+}
+int main() {
+  if (CAN_LOOPBACK) {
+    Log log;
+    CanManager can(log);
+    can.begin(); clockUs += 11000; can.service(); can.service();
+    Frame f; uint8_t n;
+    assert(!can.receive(f,n));
+    for (int i=0;i<10;++i) log.drain();
+    assert(Serial.out.find("loopback passed")!=std::string::npos && Serial1.tx.empty());
+  } else if (READ_RETRIES) {
+    Rig h;
+    h.can({1,1,3,0,0,0,1,0}); h.run(460);
+    assert(Serial1.tx.size()==2);
+    h.feed(withCrc({1,3,2,0,1})); h.expect({1,0});
+    h.can({2,1,6,0,1,0,2,0}); h.run(1000);
+    h.expect({2,Timeout}); assert(Serial1.tx.size()==3);
+  } else {
+    generic(); recovery();
+    if (ENABLE_APPLIANCE_CONTROL) { devices(); cleaner(); legacyAndValidation(); }
+    else {
+      Rig h; h.usb("rinse 2"); h.usb("c.off");
+      h.can({1,1,23,3,0,0,0,0}); h.run(5);
+      assert(Serial1.tx.empty()); h.expect({1,Disabled});
+    }
+  }
+  puts("Gateway simulation passed");
+}

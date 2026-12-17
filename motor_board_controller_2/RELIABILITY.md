@@ -3,7 +3,7 @@
 **Install matching firmware on the Mega and both scales before dispensing.**
 The 500 g calibration procedure is unchanged. Each `dispense` uses its
 requested target and its own timeout of 1–600 seconds. USB accepts whole
-seconds or tenths. The Modbus `timeout_s` register uses whole seconds.
+seconds or tenths. Modbus opcode 10 uses whole seconds and opcode 13 accepts tenths.
 The timer begins at acceptance and includes tare and relay delays.
 A running dose can take [up to 3 additional seconds at LOW](README.md#dispense-timeout).
 Allow up to 1 second for the transition and 500 ms for motor-off settling
@@ -24,7 +24,7 @@ after cutoff. There is no additional cup capacity setting or per-recipe timeout.
    | Sauce | `build/arduino/Scale_Sauce_0x2B/` | 1–15 |
    | Milk | `build/arduino/Scale_Milk_0x2A/` | 16–22 |
    | Mega 2560 | `motor_board_controller_2/` or [single-file export](../standalone/README.md) | All outputs including rinser 23 |
-   | Optional Modbus master | `rtu_master_tcp_slave_translator/` | Dispenser slave 1 and cleaner slave 2 |
+   | Optional Modbus master | `CAN_Modbus_Gateway/` | Dispenser slave 1 and cleaner slave 2 |
 
 3. Check each scale unloaded, then with the 500 g block, including after
    power cycling. Verify that it loaded the correct signed calibration.
@@ -38,7 +38,7 @@ after cutoff. There is no additional cup capacity setting or per-recipe timeout.
    or rinse does not test the scale connection. With motor power isolated, use
    [USB `status`](USB_TESTING.md#checking-the-scales-with-status) to check
    both addresses before a supervised powered test.
-5. For Modbus, update the [reference master](../rtu_master_tcp_slave_translator/README.md)
+5. For Modbus, update the [Nano Every gateway](../CAN_Modbus_Gateway/README.md)
    or implement the [13-register handshake](README.md#modbus-rtu). The
    master's status polls leave manual startup HIGH unchanged. Use one command
    source at a time.

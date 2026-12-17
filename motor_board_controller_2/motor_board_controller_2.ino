@@ -96,7 +96,7 @@ RtuReceiver rtu;
 UsbConsole usb(controller);
 bool transmitting = false;
 uint32_t txStarted = 0;
-uint8_t reply[31];
+uint8_t reply[35];
 
 static void safeOutput(uint8_t pin) {
   digitalWrite(pin, LOW);  // Preload output latch before enabling the driver.
@@ -131,7 +131,7 @@ static void handleRtu() {
         return;
       }
       digitalWrite(kRs485DirectionPin, HIGH);
-      // <=31 bytes fits AVR HardwareSerial's 64-byte TX ring. No flush/delay:
+      // <=35 bytes fits AVR HardwareSerial's 64-byte TX ring. No flush/delay:
       // tick(false) services stops throughout transmission. TXC1 means that
       // the final stop bit has left the UART, not merely that its ring is empty.
       Serial1.write(reply, length);

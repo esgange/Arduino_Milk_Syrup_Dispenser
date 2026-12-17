@@ -1,3 +1,7 @@
+> **Legacy D2 direction board only.** For the new Nano Every master use
+> [CAN_Modbus_Gateway](../CAN_Modbus_Gateway/README.md). It keeps the `d.*` and
+> `c.*` controls, moves MAX485 direction to D4 and reserves D2 for CAN INT.
+
 # Modbus Master + USB CLI (Reference)
 
 Nano Every firmware that drives both slaves on one RS-485 bus and provides a USB CLI for testing/operation. Uses Modbus RTU function 0x17 with background polling. Dispenser starts require Mega firmware 0x0300.

@@ -121,7 +121,7 @@ confirmed together, the leak takes priority. The Mega keeps the first fault
 latched and [logs input changes](USB_TESTING.md#live-events) even after
 the buzzer falls silent.
 
-Send `beep` over USB for one short test beep while idle. It leaves the
+Send `beep` over USB or Modbus opcode 4 for one short test beep while idle. It leaves the
 speed timer, motor outputs, scales and transaction ID alone. A run or
 another sound returns `Busy`. A latched fault returns its error. There is
 no sound for status polls, help, list, rejected commands or clearing an
@@ -245,18 +245,25 @@ examples, reset detection and command ordering.
 
 ### Modbus RTU
 
-Slave 1, Serial1, **19200 8N1**, function **0x17** only. Broadcast writes are ignored. Every request must write the **entire command starting at 0x0000**, and read 1–13 registers wholly inside `0x0100..0x010C`. Invalid lengths/counts/ranges are checked before execution. Start and reconciliation requests read all 13 registers. The original 11 remain in place. Exceptions: 1=unsupported function, 2=address, 3=quantity/format; bad CRC is silently discarded.
+Slave 1, Serial1, **19200 8N1**, function **0x17** only. Broadcast writes are ignored. Every request must write the **entire command starting at 0x0000**, and read 1–13 registers wholly inside `0x0100..0x010C`. Only STATUS also permits an exact 15-register read from `0x0100`. Invalid lengths/counts/ranges are checked before execution. Start and reconciliation requests read all 13 registers. The original 11 remain in place. Exceptions: 1=unsupported function, 2=address, 3=quantity/format; bad CRC is silently discarded.
 
 | Opcode | Complete command register values | Quantity |
 | --- | --- | --- |
 | STATUS 1 | `1, seq` | 2 |
 | CLEAR 2 | `2, seq` | 2 |
 | ABORT 3 | `3, seq` | 2 |
+| BEEP 4 | `4, seq` (idle buzzer test) | 2 |
 | DISPENSE 10 | `10, seq, motorId, target_x10, slowPct_x10, softPct_x10, timeout_s` | 7 |
 | RINSE 11 | `11, seq, seconds_x10` | 3 |
 | TRIGGER 12 | `12, seq, motorId, seconds_x10, flags` | 5 |
+| DISPENSE 13 | Same as 10 with final timeout in tenths of a second | 7 |
 
-The Modbus `timeout_s` register still takes whole seconds from 1 to 600.
+Opcode 10 still takes whole seconds from 1 to 600. Use 13 for fractional
+timeouts (10–6000 tenths). Both share the same validation and sequence rules.
+The [Nano Every gateway](../CAN_Modbus_Gateway/README.md) uses these additive
+extensions. Existing v3 transactions and firmware ID remain unchanged.
+Older v3 builds reject the longer STATUS read, BEEP and fractional timeouts.
+
 Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 
 | Result address | Meaning |
@@ -275,6 +282,13 @@ Only trigger flag bit 0 is defined (HIGH rail). Other bits are rejected.
 | 0x010B | Next valid start ID (1–65535) |
 | 0x010C | Latest Modbus start ID, zero after boot, clear or a USB start |
 
+An explicit STATUS with a 15-word read appends two words. The first
+(`0x010D`) has Milk in the high byte and Sauce in the low byte. Values
+0–9 follow `ScaleState` in Controller.h. The second (`0x010E`) has
+`ScaleIssue` in the high byte and flags HIGH (bit 0), timeout extension
+(bit 1) and valid dose weight (bit 2). This uses the same guarded scale
+check as USB status. Regular 13-word polls never probe either scale.
+
 Errors: 0=None, 1=Busy, 2=MotorFault, 3=LeakFault, 4=ScaleFault, 5=Timeout, 6=BadArgs, 7=InvalidCommand, 8=Aborted, 9=HardwareLocked, 10=NotReady, 11=SequenceError, 12=LinkFault, 13=Interrupted, 14=OverLoad.
 
 Starting with `0x0202`, ABORT immediately returns the resulting fault on both USB and Modbus. Normally the result is 1, error 8, system status 6 and phase 6. Structured USB replies use `ack=state` to confirm the stop. A previously latched fault retains its own error and status. Firmware `0x0201` returned result 0 and error 0 for the stop itself.
@@ -284,7 +298,7 @@ with the value from 0x010B as its sequence. The controller advances the ID
 before starting. Sequence zero, duplicates and out-of-order starts fail.
 Non-start commands continue to echo the supplied sequence. Check 0x010C
 on completion polls. Never resend an uncertain start with a new ID. The
-[reference master](../rtu_master_tcp_slave_translator/README.md) implements this flow.
+[Nano Every gateway](../CAN_Modbus_Gateway/README.md) implements this flow.
 
 ### Scale protocol
 

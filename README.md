@@ -1,5 +1,15 @@
 # Arduino Milk/Syrup Dispenser System
 
+## Nano Every CAN and Modbus master
+
+Open [CAN_Modbus_Gateway](CAN_Modbus_Gateway/README.md) for the current master board.
+It accepts Serial Monitor commands and standard CAN frames, using one RS-485 bus
+at 19200 8N1 for the Mega (slave 1) and steam wand (slave 2). Direction is D4.
+D2 is the MCP2515 interrupt. Try `stats`, `status` and `c.status` at 115200 baud.
+The old USB-only master uses D2 for direction and belongs on the old board only.
+The new Mega firmware adds the remote buzzer test, scale details and fractional
+dispense timeouts. Existing whole-second commands still work with earlier v3 builds.
+
 ## Motor Board Controller 2 — restored 22-motor hardware
 
 The current Mega 2560 sketch is [motor_board_controller_2.ino](motor_board_controller_2/motor_board_controller_2.ino).
@@ -15,7 +25,7 @@ and the [standalone Arduino IDE export](standalone/README.md).
 
 **Upgrade the boards together.** Mega firmware `0x0300` requires the new
 [scale firmware](dispenser_slave_scale_feedback/README.md) on both Nano Every
-boards for dispensing. The [reference master](rtu_master_tcp_slave_translator/README.md)
+boards for dispensing. The [Nano Every master](CAN_Modbus_Gateway/README.md)
 also changed. Older Modbus masters sending start sequence zero are rejected.
 See the [upgrade and recovery checklist](motor_board_controller_2/RELIABILITY.md).
 USB command syntax and the 500 g calibration procedure remain unchanged.
