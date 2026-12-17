@@ -161,6 +161,10 @@ void Gateway::request(const Frame& f, uint8_t length) {
     }
     return submit(staged_);
   }
+  if (op >= Capabilities && op <= Counters) {
+    if (b) return reject(r, Invalid);
+    return query(r, op, a);
+  }
   if (op == 0x8c || (op == 0x8a && r.unit == Mega)) {
     if (!ENABLE_APPLIANCE_CONTROL) return reject(r, Disabled);
     r.w[0] = op & 0x7f;
@@ -187,6 +191,48 @@ void Gateway::request(const Frame& f, uint8_t length) {
   } else if (r.unit == Wand && op == DoseOrInit && !b) r.w[2] = a;
   else return reject(r, Invalid);
   submit(r);
+}
+
+// Read-only counterparts of console help, list and stats. The capability
+// mask describes this build, even when the corresponding slave is unplugged.
+void Gateway::query(const Request& r, uint8_t op, uint16_t index) {
+  Frame reply = response(r, Ok);
+  uint8_t* out = reply.data + 4;
+  if (op == Capabilities) {
+    if (index) return reject(r, Invalid);
+    out[0] = 1;  // CAN interface revision
+    out[1] = r.unit == Mega ? 4 : 1;  // last status page
+    uint16_t mask = (1U << State) | (1U << Capabilities);
+    if (r.unit == Mega) mask |= (1U << LineMap) | (1U << Counters);
+    if (ENABLE_APPLIANCE_CONTROL)
+      mask |= (1U << Clear) | (1U << Abort) | (1U << BeepOrOff) |
+              (1U << DoseOrInit) | (1U << RinseOrFroth) | (1U << TriggerOrClean);
+    put16(out + 2, mask);
+  } else if (r.unit != Mega) {
+    return reject(r, Invalid);
+  } else if (op == LineMap) {
+    if (index > RinserChannel) return reject(r, Invalid);
+    out[0] = index;
+    if (!index) {
+      out[1] = SauceCount;
+      out[2] = MilkCount;
+      out[3] = RinserChannel;
+    } else if (index == RinserChannel) {
+      out[1] = 3;  // dedicated rinse operation, no ingredient ID
+    } else {
+      const bool milk = index > SauceCount;
+      out[1] = milk ? 1 : 2;  // match the Mega scale identifiers
+      out[2] = milk ? index - SauceCount : index;
+      out[3] = (milk ? MilkBase : SauceBase) + out[2];
+    }
+  } else {
+    const uint32_t values[] = {succeeded_, failed_, bus_.timeouts, bus_.crcErrors,
+                               can_.overflows, can_.busOff, can_.lost, log_.dropped};
+    if (index >= sizeof(values) / sizeof(values[0])) return reject(r, Invalid);
+    put16(out, values[index] >> 16);
+    put16(out + 2, uint16_t(values[index]));
+  }
+  can_.send(reply);
 }
 
 void Gateway::submit(Request r) {

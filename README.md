@@ -3,6 +3,7 @@
 ## Nano Every CAN and Modbus master
 
 Open [CAN_Modbus_Gateway](CAN_Modbus_Gateway/README.md) for the current master board.
+See the [CAN integration guide](CAN_Modbus_Gateway/CAN_API.md) for clients using the Nano directly.
 It accepts Serial Monitor commands and standard CAN frames, using one RS-485 bus
 at 19200 8N1 for the Mega (slave 1) and steam wand (slave 2). On the installed
 board the master sends on **D0** to MAX485 DI and receives on **D1** from RO.

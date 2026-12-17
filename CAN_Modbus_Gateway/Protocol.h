@@ -9,13 +9,20 @@ enum Status : uint8_t {
 enum Function : uint8_t {
   Coils = 1, Inputs, Holding, InputRegs, WriteCoil, WriteReg, Appliance = 0x17
 };
+// These CAN queries are answered locally. They are never RTU opcodes.
+enum Query : uint8_t { Capabilities = 5, LineMap, Counters };
+constexpr uint8_t SauceCount = 15, MilkCount = 7, RinserChannel = SauceCount + MilkCount + 1;
+constexpr uint8_t SauceBase = 20, MilkBase = 10;
 enum Operation : uint8_t {
   State = 1, Clear, Abort, BeepOrOff, DoseOrInit = 10, RinseOrFroth, TriggerOrClean,
   DoseTenths
 };
 inline uint16_t get16(const uint8_t *p) { return (uint16_t(p[0]) << 8) | p[1]; }
 inline void put16(uint8_t *p, uint16_t n) { p[0] = n >> 8; p[1] = n; }
-inline bool motorId(uint16_t n) { return (n >= 11 && n <= 17) || (n >= 21 && n <= 35); }
+inline bool motorId(uint16_t n) {
+  return (n > MilkBase && n <= MilkBase + MilkCount) ||
+         (n > SauceBase && n <= SauceBase + SauceCount);
+}
 inline bool duration(uint16_t t) { return t && t <= 6000; }
 struct Frame {
   uint8_t data[8] = {};

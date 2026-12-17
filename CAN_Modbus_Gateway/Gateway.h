@@ -31,6 +31,7 @@ class Gateway {
   void console();
   void command(char* data);
   void request(const Frame& f, uint8_t length);
+  void query(const Request& r, uint8_t op, uint16_t index);
   void submit(Request r);
   void reject(const Request& r, Status status);
   void complete(Result& result);

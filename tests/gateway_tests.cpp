@@ -28,6 +28,7 @@ static Bytes withCrc(Bytes src) {
 struct MockHardware : mbc2::Hardware {
   uint16_t next = 1;
   uint8_t scale = 0;
+  uint16_t dose = 0;
   bool buzzer = false;
   uint32_t nowMs() const override { return millis(); }
   mbc2::Inputs inputs() override { return {}; }
@@ -35,11 +36,15 @@ struct MockHardware : mbc2::Hardware {
   void outputOn(uint8_t) override {}
   void selectRail(bool) override {}
   void setBuzzer(bool on) override { buzzer = on; }
-  bool armScale(uint8_t s, uint16_t, uint16_t) override { scale = s; return true; }
-  void cancelScale(uint8_t, uint16_t) override {}
+  bool armScale(uint8_t s, uint16_t id, uint16_t) override { scale = s; dose = id; return true; }
+  void cancelScale(uint8_t, uint16_t) override { dose = 0; }
   uint16_t restoreNextId() override { return next; }
   bool saveNextId(uint16_t n) override { next = n; return true; }
-  mbc2::ScaleState readScale(uint8_t s, mbc2::ScaleSample&) override {
+  mbc2::ScaleState readScale(uint8_t s, mbc2::ScaleSample& sample) override {
+    if (dose && scale == s) {
+      sample = {0, dose, 0, 0};  // Matching scale is taring until canceled.
+      return mbc2::ScaleState::Online;
+    }
     return s == 2 ? mbc2::ScaleState::Online : mbc2::ScaleState::NoReply;
   }
 };
@@ -234,6 +239,98 @@ static void legacyAndValidation() {
   h.megaReply();
   assert(h.mega.fault()==mbc2::Aborted);
 }
+// Test the public CAN surface independently of USB and any one host application.
+static void canQueries() {
+  Rig h;
+  h.can({1,1,23,5,0,0,0,0}); h.run(5);
+  h.expect({1,0,1,23,1,4,ENABLE_APPLIANCE_CONTROL ? 0x1c : 0,ENABLE_APPLIANCE_CONTROL ? 0xfe : 0xe2});
+  h.can({2,2,23,5,0,0,0,0}); h.run(5);
+  h.expect({2,0,2,23,1,1,ENABLE_APPLIANCE_CONTROL ? 0x1c : 0,ENABLE_APPLIANCE_CONTROL ? 0x3e : 0x22});
+  h.can({3,1,23,6,0,0,0,0}); h.run(5);
+  h.expect({3,0,1,23,0,mbc2::kSauceCount,mbc2::kMilkCount,23});
+  for (uint8_t ch=1; ch<=23; ++ch) {
+    h.can({ch,1,23,6,0,ch,0,0}); h.run(5);
+    const uint8_t group = ch==23 ? 3 : ch<=15 ? 2 : 1;
+    const uint8_t line = ch==23 ? 0 : ch<=15 ? ch : ch-15;
+    h.expect({ch,0,1,23,ch,group,line,uint8_t(mbc2::idFromChannel(ch))});
+  }
+  for (uint8_t i=0; i<8; ++i) {
+    h.can({i,1,23,7,0,i,0,0}); h.run(5);
+    h.expect({i,0,1,23,0,0,0,0});
+  }
+  for (Bytes b : std::vector<Bytes>{{1,1,23,5,0,1,0,0}, {1,2,23,6,0,1,0,0},
+        {1,1,23,6,0,24,0,0}, {1,1,23,7,0,8,0,0}, {1,1,23,5,0,0,0,1}}) {
+    h.can(b); h.run(5); h.expect({1,Invalid,b[1],23});
+  }
+  h.can({4,1,23,7,0,1,0,0}); h.run(5); h.expect({4,0,1,23,0,0,0,5});
+  assert(Serial1.tx.empty() && h.hw.next==1 && !h.hw.buzzer);
+}
+
+static void canMega() {
+  Rig h;
+  auto send = [&](Bytes b) {
+    h.can(b); h.run(20); h.megaReply();
+    if (b[3]>=10) h.megaReply();
+  };
+  send({1,1,23,1,0,0,0,0}); h.expect({1,0,1,23,0,0,0,0});
+  send({2,1,23,1,1,0,0,0}); h.expect({2,0,1,23,0,0,0,0});
+  send({3,1,23,1,2,0,0,0}); h.expect({3,0,1,23,0,1,0,0});
+  send({4,1,23,1,3,0,0,0}); h.expect({4,0,1,23,3,0,1,0});
+  send({5,1,23,1,4,0,0,0}); h.expect({5,0,1,23,2,1,0,1});
+  send({6,1,23,4,0,0,0,0}); h.expect({6,0,1,23,0,0,0,0}); assert(h.hw.buzzer);
+  h.run(500);
+  send({7,1,23,11,0,1,0,10}); h.expect({7,0,1,23,0,1,2,23});
+  assert(get16(&Serial1.tx.back()[11])==11 && get16(&Serial1.tx.back()[15])==10);
+  send({8,1,23,3,0,0,0,0}); h.expect({8,0,1,23,8,6,6,23});
+  send({9,1,23,2,0,0,0,0}); h.expect({9,0,1,23,0,0,0,0});
+
+  for (uint8_t ch=1; ch<=22; ++ch) {
+    const uint8_t id = mbc2::idFromChannel(ch);
+    const uint8_t seq = h.hw.next;
+    uint8_t speed = ch%2;
+    h.can({10,1,23,0x8c,0,seq,id,speed}); h.run(3);
+    send({10,1,23,12,0,15,0,0}); h.expect({10,0,1,23,0,1,2,ch});
+    const auto& tx = Serial1.tx.back();
+    assert(get16(&tx[11])==12 && get16(&tx[15])==id && get16(&tx[17])==15 && get16(&tx[19])==speed);
+    send({11,1,23,3,0,0,0,0}); h.expect({11,0,1,23,8,6,6,ch});
+    send({12,1,23,2,0,0,0,0}); h.expect({12,0,1,23,0,0,0,0});
+
+    h.can({13,1,23,0x8a,0,uint8_t(seq+1),id,0}); h.run(3);
+    h.can({13,1,23,0x4a,3,233,3,133}); h.run(3);
+    send({13,1,23,10,3,213,0,205}); h.expect({13,0,1,23,0,1,1,ch});
+    const auto& dose = Serial1.tx.back();
+    assert(get16(&dose[11])==13 && get16(&dose[15])==id && get16(&dose[17])==1001 &&
+           get16(&dose[19])==901 && get16(&dose[21])==981 && get16(&dose[23])==205);
+    assert(h.hw.scale==(ch<=15 ? 2 : 1));
+    send({14,1,23,1,2,0,0,0}); h.expect({14,0,1,23,0,uint8_t(seq+2),0,uint8_t(seq+1)});
+    send({15,1,23,3,0,0,0,0}); h.expect({15,0,1,23,8,6,6,ch});
+    send({16,1,23,2,0,0,0,0}); h.expect({16,0,1,23,0,0,0,0});
+  }
+}
+
+static void canWand() {
+  Rig h;
+  auto send = [&](Bytes b, std::vector<uint16_t> words, uint8_t error, uint8_t state) {
+    h.can(b); h.run(20);
+    const auto& tx = Serial1.tx.back();
+    assert(tx[0]==2 && tx[1]==23 && tx[5]==6 && tx[9]==words.size()+1);
+    for (size_t i=0; i<words.size(); ++i)
+      assert(get16(&tx[11+2*(i ? i+1 : 0)])==words[i]);
+    h.feed(withCrc({2,23,12,0,uint8_t(error!=0),0,error,0,state,tx[13],tx[14],2,139,0,30}));
+    if (b[3]==1 && b[4]==1) h.expect({b[0],0,2,23,2,139,0,30});
+    else h.expect({b[0],0,2,23,error,state,0,0});
+  };
+  send({1,2,23,1,0,0,0,0},{1},0,0);
+  send({2,2,23,1,1,0,0,0},{1},0,0);
+  send({3,2,23,10,0,15,0,0},{10,15},0,1);
+  send({4,2,23,3,0,0,0,0},{3},8,6);
+  send({5,2,23,2,0,0,0,0},{2},0,0);
+  send({6,2,23,11,2,139,0,200},{11,651,200},0,1);
+  send({7,2,23,4,0,0,0,0},{4},0,7);
+  h.can({8,2,23,0x8c,0,10,0,20}); h.run(3);
+  send({8,2,23,12,0,30,0,0},{12,10,20,30},0,1);
+}
+
 static void devices() {
   Rig h;
   h.usb("list"); h.usb("help"); assert(Serial1.tx.empty());
@@ -333,8 +430,8 @@ int main() {
 #if RS485_TX_ON_D0
     txStopAndCancel();
 #endif
-    generic(); recovery();
-    if (ENABLE_APPLIANCE_CONTROL) { devices(); cleaner(); legacyAndValidation(); }
+    generic(); recovery(); canQueries();
+    if (ENABLE_APPLIANCE_CONTROL) { devices(); cleaner(); legacyAndValidation(); canMega(); canWand(); }
     else {
       Rig h; h.usb("rinse 2"); h.usb("c.off");
       h.can({1,1,23,3,0,0,0,0}); h.run(5);

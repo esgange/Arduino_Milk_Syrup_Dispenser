@@ -64,8 +64,8 @@ static bool motor(const char* token, bool legacy, uint16_t& id) {
     bool milk = *token == 'm';
     token += milk ? (!strncmp(token, "milk", 4) ? 4 : 1) :
                     (!strncmp(token, "sauce", 5) ? 5 : 1);
-    if (!number(token, n, false) || !n || n > (milk ? 7 : 15)) return false;
-    id = (milk ? 10 : 20) + n;
+    if (!number(token, n, false) || !n || n > (milk ? MilkCount : SauceCount)) return false;
+    id = (milk ? MilkBase : SauceBase) + n;
     return true;
   }
   if (!number(token, n, false)) return false;

@@ -119,122 +119,13 @@ unsolicited USB event stream remain on its own USB port.
 
 ## Classic CAN protocol
 
-All payloads contain exactly 8 bytes. All multi-byte quantities are big-endian.
-Only standard data frames on the configured request ID are processed.
-Use one requester and a fresh 8-bit transaction identifier T per request.
-One RTU transaction may be in progress. Additional CAN requests receive BUSY.
-A USB abort or steam off can wait for the current frame exchange. No write
-is retried. A failed request can have an unknown physical outcome.
+The [standalone CAN reference](CAN_API.md) covers the frame layout, every
+Mega and steam wand command, status pages, fault codes and worked examples.
+The default IDs are 0x200 and 0x201 at 500 kbit/s. CAN `help`, `list` and
+`stats` are read-only gateway queries and work with both slaves disconnected.
+Use `status` to check the actual Mega and `c.status` to check the wand.
 
-### Generic Modbus
-
-| Bytes | Request on 0x200 | Reply on 0x201 |
-| --- | --- | --- |
-| 0 | T | T |
-| 1 | Slave 1–247 | Gateway status |
-| 2 | Function | Slave |
-| 3 | Address high | Function |
-| 4 | Address low | Data 0 |
-| 5–6 | Quantity or value | Data 1 and 2 |
-| 7 | Zero | Data 3 |
-
-FC01/02 read 1–32 coils or discrete inputs packed least-significant bit
-first in each byte. FC03/04 read 1–2 holding or input registers. The
-start address is zero-based. Unused data bytes are zero. FC05 writes
-0x0000 or 0xFF00 and FC06 writes one 16-bit register. A successful write
-echoes its validated address and value. The two appliance slaves implement
-FC17 hex only. Use a generic test slave for this example.
-
-```text
-CAN request  200  01 01 03 00 00 00 01 00
-RTU request       01 03 00 00 00 01 84 0A
-CAN reply    201  01 00 01 03 12 34 00 00     for register 0 = 0x1234
-```
-
-### Appliance extension, function 0x17
-
-The generic payload cannot carry a seven-word dose. The extension uses
-`T slave 17 opcode A_hi A_lo B_hi B_lo`. Values below are hexadecimal
-opcodes. A and B are 16-bit words. The reserved bytes of generic requests
-are unchanged. For multi-frame commands send the rows left to right with
-the same T and slave within 350 ms. Allow about 3 ms between frames.
-Only a complete, ordered command reaches RTU. Expect one final reply.
-A missing fragment expires. An abort cancels incomplete staging.
-
-| Target | Operation | Opcode and operands (A, B) |
-| --- | --- | --- |
-| Both | Status | `01(page << 8, 0)` |
-| Both | Clear, abort | `02(0,0)`, `03(0,0)` |
-| Mega | Beep | `04(0,0)` |
-| Mega | Dispense | `8A(seq, motor << 8)` → `4A(grams10, slow10)` → `0A(soft10, timeout10)` |
-| Mega | Rinse | `0B(seq, seconds10)` |
-| Mega | Trigger | `8C(seq, (motor << 8) + high)` → `0C(seconds10, 0)` |
-| Wand | Off | `04(0,0)` |
-| Wand | Init | `0A(seconds10, 0)` |
-| Wand | Froth | `0B(tempC10, timeout10)` |
-| Wand | Clean | `8C(valve10, steam10)` → `0C(standby10, 0)` |
-
-A suffix 10 means tenths of the indicated unit. Motor means Modbus ID.
-High is 0 or 1. For a whole-second timeout the master uses RTU opcode 10
-decimal, otherwise 13 decimal. The wand uses its own command definitions.
-
-Replies use the generic envelope with function 0x17. Gateway status 0 means a
-validated exchange. Check the application error and system state separately.
-All controls return page 0. Status selects one page per request.
-
-| Page | Bytes 4–7 |
-| --- | --- |
-| 0 | Command error, system status, phase, channel. The last two bytes are zero for the wand |
-| 1 | Recorded weight or wand temperature, elapsed time, both 16-bit tenths |
-| 2, Mega | Next start ID, last accepted Modbus ID, both 16-bit |
-| 3, Mega | 16-bit firmware version, actuation enabled, scale number |
-| 4, Mega | Milk state, Sauce state, scale issue, flags. See the [extended status words](../motor_board_controller_2/README.md#modbus-rtu) |
-
-For the wand, consult system status even if the command error is zero.
-Status 5 is Timeout, 6 Aborted and 7 Off. Temperature can be zero when
-unavailable. Its elapsed field is updated by the wand at specific transitions.
-
-For the Mega, read pages 0 and 2 before a start. Supply exactly the next ID.
-The gateway verifies the version, idle state, enable and ID before any start.
-On USB it obtains the ID for you. Acceptance is separate from completion.
-Poll pages 0 and 2 until idle with the same last ID. A healthy dose may
-use the Mega's one LOW extension. Keep the same ID. An abort normally
-reports error 8 and system 6. A reset, lost response or changed ID can
-leave the amount unknown. Inspect the delivery and clear deliberately
-before starting again. Never replay a dispense after an error. The wand
-does not persist operation IDs. Use one command source at a time.
-
-```text
-01 01 17 01 00 00 00 00    Mega status
-02 02 17 01 00 00 00 00    Steam wand status
-03 01 17 01 02 00 00 00    Mega next and last IDs
-04 01 17 8A 00 02 18 00    Example only if next ID is 2, Sauce4
-04 01 17 4A 03 E8 03 84    100.0 g, 90.0%
-04 01 17 0A 03 D4 00 C8    98.0%, 20.0 s, starts the dose
-```
-
-### Gateway status and recovery
-
-| Hex | Meaning |
-| --- | --- |
-| 00 | Valid RTU response |
-| 01 | Response timeout |
-| 02 | CRC error |
-| 03 | Unsupported function |
-| 04 | Invalid request |
-| 05 | Modbus exception, code in byte 4 |
-| 06 | Busy |
-| 07 | Unexpected reply, stale start ID or unresolved outcome |
-| 08 | Writes disabled or actuation locked |
-| 09 | Communication failure |
-
-The master drains late traffic and waits a full 200 ms after a failed
-exchange or a late byte before reusing the bus. Set LateGuardMs above the
-maximum expected late-response interval. Generic RTU reads do not carry
-a transaction ID. An arbitrarily late identical reply cannot be distinguished.
-FC17 replies additionally echo a sequence.
-
-### Serial timing on the assembled board
+## Serial timing on the assembled board
 
 The [ATmega4809 one-wire mode](https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega4808-09-DataSheet-DS40002173C.pdf#page=296)
 routes USART1 reception to PC4 (D1). The hardware transmitter stays disabled

@@ -33,6 +33,26 @@ class CanTest(unittest.TestCase):
             self.assertIsNotNone(peer.recv(.01))
             self.assertIsNone(peer.recv(.01))
 
+    def test_local_queries(self):
+        cases = (
+            ("help", [], "0101170500000000", "0100011701041cfe", "dispense, rinse, trigger"),
+            ("c.help", [], "0102170500000000", "0100021701011c3e", "init, froth, clean"),
+            ("list", [], "0101170600000000", "01000117000f0717", "Sauce1..15 Milk1..7 Rinser=23"),
+            ("list", ["4"], "0101170600040000", "0100011704020418", "Sauce4 Modbus ID=24"),
+            ("list", ["16"], "0101170600100000", "010001171001010b", "Milk1 Modbus ID=11"),
+            ("list", ["23"], "0101170600170000", "0100011717030000", "Rinser (use rinse)"),
+            ("stats", ["3"], "0101170700030000", "0100011700010001", "CRC=65537"),
+        )
+        for command, args, request, reply, expected in cases:
+            with self.subTest(command=command, args=args):
+                packet, = frames(command, args, 1)
+                self.assertEqual(packet.hex(), request)
+                self.assertIn(expected, decode(packet, bytes.fromhex(reply)))
+        for command, args in (("list", ["24"]), ("stats", ["8"]), ("c.beep", []),
+                              ("off", []), ("c.list", []), ("help", ["1"])):
+            with self.assertRaises(ValueError):
+                frames(command, args, 1)
+
     def test_appliances(self):
         self.assertEqual(frames("dispense", ["sauce4", "100", "90", "98", "20"], 4, seq=2),
                          [bytes.fromhex(s) for s in ("04 01 17 8A 00 02 18 00",

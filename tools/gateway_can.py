@@ -17,7 +17,8 @@ FAULTS = ("None", "Busy", "MotorFault", "LeakFault", "ScaleFault", "Timeout",
 PHASES = ("idle", "taring", "motor off delay", "relay settling", "running", "finishing", "fault")
 SCALES = ("unchecked", "online", "no reply", "invalid reply", "bus timeout",
           "sensor fault", "in use", "waiting", "taring", "ready")
-COMMANDS = ("status", "clear", "abort", "beep", "dispense", "trigger", "rinse",
+COUNTERS = ("ok", "failed", "timeouts", "CRC", "CAN overflow", "bus off", "lost", "log drops")
+COMMANDS = ("help", "list", "stats", "c.help", "status", "clear", "abort", "beep", "dispense", "trigger", "rinse",
             "c.status", "c.clear", "c.abort", "c.off", "c.init", "c.froth", "c.clean")
 
 
@@ -50,6 +51,8 @@ def motor(token):
 
 def frames(command, args, tid, unit=None, seq=None):
     """Return a list of complete data frames. FC17 staging has no intermediate ACK."""
+    if command != "raw" and command not in COMMANDS:
+        raise ValueError("unknown command")
     wand = command.startswith("c.")
     if unit is None:
         unit = 2 if wand else 1
@@ -69,6 +72,13 @@ def frames(command, args, tid, unit=None, seq=None):
     def packet(op, a=0, b=0):
         return struct.pack(">BBBBHH", tid, unit, 0x17, op, a, b)
 
+    if cmd == "help" and not args:
+        return [packet(5)]
+    if cmd in ("list", "stats") and len(args) <= 1:
+        index = integer(args[0]) if args else 0
+        if not 0 <= index <= (23 if cmd == "list" else 7):
+            raise ValueError("invalid query index")
+        return [packet(6 if cmd == "list" else 7, index)]
     if cmd == "status" and len(args) <= 1:
         page = integer(args[0]) if args else 0
         if not 0 <= page <= (1 if wand else 4):
@@ -136,6 +146,22 @@ def decode(request, data):
         return "bits=" + "".join(str(bits >> i & 1) for i in range(request[6]))
     if fc in (3, 4):
         return f"registers={[x, y][:request[6]]}"
+    if request[3] == 5:
+        names = {1: "status", 2: "clear", 3: "abort", 5: "help"}
+        if unit == 1:
+            names.update({4: "beep", 6: "list", 7: "stats", 10: "dispense", 11: "rinse", 12: "trigger"})
+        else:
+            names.update({4: "off", 10: "init", 11: "froth", 12: "clean"})
+        enabled = [names[n] for n in sorted(names) if y & (1 << n)]
+        return f"CAN revision={a} status pages=0..{b} commands=" + ", ".join(enabled)
+    if request[3] == 6:
+        if not a:
+            return f"Sauce1..{b} Milk1..{c} Rinser={d}"
+        if b == 3:
+            return f"channel={a} Rinser (use rinse)"
+        return f"channel={a} {label(('?', 'Milk', 'Sauce'), b)}{c} Modbus ID={d}"
+    if request[3] == 7:
+        return f"{COUNTERS[request[5]]}={int.from_bytes(data[4:], 'big')}"
     page = request[4] if request[3] == 1 else 0
     if page == 1:
         reading = f"weight={x / 10:.1f} g" if unit == 1 else f"temperature={x / 10:.1f} C"
@@ -155,7 +181,8 @@ def decode(request, data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
-        epilog="raw FC ADDR VALUE | status [PAGE] | --seq ID dispense MOTOR G SLOW SOFT SEC | "
+        epilog="help | list [CHANNEL] | stats [INDEX] | raw FC ADDR VALUE | status [PAGE] | "
+               "--seq ID dispense MOTOR G SLOW SOFT SEC | "
                "--seq ID trigger MOTOR SEC [speed] | --seq ID rinse SEC | "
                "c.init SEC | c.froth C SEC | c.clean VALVE STEAM STANDBY")
     parser.add_argument("--channel", default="can0")
@@ -179,7 +206,16 @@ def main():
         with can.Bus(interface="socketcan", channel=opts.channel) as bus:
             reply = exchange(bus, packets, opts.timeout, opts.request_id, opts.response_id)
         print(f"RX {opts.response_id:03X}", reply.hex(" ").upper(), decode(packets[-1], reply))
-        return int(bool(reply[1]))
+        if reply[1]:
+            return 1
+        # Link success alone does not confirm application acceptance.
+        if packets[-1][2] == 0x17 and packets[-1][3] in (2, 3, 4, 10, 11, 12):
+            error, state = reply[4:6]
+            if opts.command in ("abort", "c.abort"):
+                return int((error, state) != (8, 6))
+            expected = 1 if packets[-1][3] >= 10 else 7 if opts.command == "c.off" else 0
+            return int(error != 0 or state != expected)
+        return 0
     except (can.CanError, OSError, ValueError, struct.error) as exc:
         parser.exit(2, f"{exc}\n")
 
