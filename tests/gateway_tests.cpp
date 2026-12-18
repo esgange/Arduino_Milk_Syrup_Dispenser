@@ -1,4 +1,5 @@
 #include "../CAN_Modbus_Gateway/Gateway.h"
+#include "../steam_wand_modbusRTU_slave/TemperatureReading.h"
 #include "../CAN_Modbus_Gateway/RtuPort.h"
 #include "../motor_board_controller_2/Protocol.h"
 #include <algorithm>
@@ -245,7 +246,7 @@ static void canQueries() {
   h.can({1,1,23,5,0,0,0,0}); h.run(5);
   h.expect({1,0,1,23,1,4,ENABLE_APPLIANCE_CONTROL ? 0x1c : 0,ENABLE_APPLIANCE_CONTROL ? 0xfe : 0xe2});
   h.can({2,2,23,5,0,0,0,0}); h.run(5);
-  h.expect({2,0,2,23,1,1,ENABLE_APPLIANCE_CONTROL ? 0x1c : 0,ENABLE_APPLIANCE_CONTROL ? 0x3e : 0x22});
+  h.expect({2,0,2,23,1,2,ENABLE_APPLIANCE_CONTROL ? 0x1c : 0,ENABLE_APPLIANCE_CONTROL ? 0x3e : 0x22});
   h.can({3,1,23,6,0,0,0,0}); h.run(5);
   h.expect({3,0,1,23,0,mbc2::kSauceCount,mbc2::kMilkCount,23});
   for (uint8_t ch=1; ch<=23; ++ch) {
@@ -306,6 +307,55 @@ static void canMega() {
     send({15,1,23,3,0,0,0,0}); h.expect({15,0,1,23,8,6,6,ch});
     send({16,1,23,2,0,0,0,0}); h.expect({16,0,1,23,0,0,0,0});
   }
+}
+
+static void wandTemperature() {
+  const auto zero = wand::reading(true, 0.0f);
+  const auto open = wand::reading(false, 65.0f);
+  const auto hot = wand::reading(true, 65.25f);
+  assert(zero.tenths == 0 && zero.flags == 3);
+  assert(open.tenths == 0 && open.flags == 2);
+  assert(hot.tenths == 653 && hot.flags == 3);
+  assert(wand::reading(true, NAN).flags == 2);
+  assert(wand::reading(true, INFINITY).flags == 2);
+
+  Rig h;
+  auto answer = [&](wand::TemperatureReading reading) {
+    const auto& tx = Serial1.tx.back();
+    assert(tx[0]==2 && tx[1]==23 && get16(&tx[2])==0x100 && get16(&tx[4])==7);
+    assert(get16(&tx[8])==2 && get16(&tx[11])==1);
+    h.feed(withCrc({2,23,14,0,0,0,0,0,0,tx[13],tx[14],
+                    uint8_t(reading.tenths>>8),uint8_t(reading.tenths),0,30,
+                    uint8_t(reading.flags>>8),uint8_t(reading.flags)}));
+  };
+  auto page = [&](wand::TemperatureReading reading, Bytes expected) {
+    h.can({49,2,23,1,2,0,0,0}); h.run(20);
+    answer(reading);
+    h.expect(expected);
+  };
+  page(hot, {49,0,2,23,2,141,0,3});
+  page(open,{49,0,2,23,0,0,0,2});
+  page(zero,{49,0,2,23,0,0,0,3});
+  page({653,0},{49,0,2,23,0,0,0,0}); // v2.4 has no validity indicator
+  const auto before = Serial1.tx.size();
+  h.can({50,2,23,1,3,0,0,0}); h.run(5); h.expect({50,Invalid,2,23});
+  assert(Serial1.tx.size()==before);
+
+  for (auto value : {zero, open, wand::TemperatureReading{651,0}}) {
+    Serial.out.clear();
+    h.usb("c.status"); answer(value);
+    const char* text = value.flags==3 ? "0.0 C" : value.flags==2 ? "invalid/open" : "unknown";
+    assert(Serial.out.find(std::string("temperature=")+text)!=std::string::npos);
+  }
+  Serial.out.clear();
+  h.usb("c.status");
+  h.feed(withCrc({2,0x97,3}));
+  h.run(20);  // Allow the six-word status retry to finish sending at 9600 baud.
+  const auto& tx = Serial1.tx.back();
+  assert(tx[5]==6 && get16(&tx[11])==1);
+  h.feed(withCrc({2,23,12,0,0,0,0,0,0,tx[13],tx[14],0,0,0,0}));
+  assert(Serial.out.find("temperature=unknown")!=std::string::npos);
+  page({0,1},{49,Unexpected,2,23});
 }
 
 static void canWand() {
@@ -377,7 +427,6 @@ static void cleaner() {
       assert(get16(&tx[11 + 2*(i ? i+1 : 0)]) == words[i]);
     h.feed(withCrc({2,23,12,0,0,0,0,0,uint8_t(words[0]>=10),tx[13],tx[14],0,221,0,0}));
   };
-  h.usb("c.status"); check({1});
   h.usb("c.init 5"); check({10,50});
   h.usb("c.abort"); check({3});
   h.usb("c.clear"); check({2});
@@ -430,7 +479,7 @@ int main() {
 #if RS485_TX_ON_D0
     txStopAndCancel();
 #endif
-    generic(); recovery(); canQueries();
+    generic(); recovery(); canQueries(); wandTemperature();
     if (ENABLE_APPLIANCE_CONTROL) { devices(); cleaner(); legacyAndValidation(); canMega(); canWand(); }
     else {
       Rig h; h.usb("rinse 2"); h.usb("c.off");

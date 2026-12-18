@@ -39,7 +39,16 @@ void encode(const Request& req, const Result& res, Frame& reply) {
   switch (req.page) {
     case 0: p[0] = v[1]; p[1] = v[2]; p[2] = v[7]; p[3] = v[8]; break;
     case 1: put16(p, v[4]); put16(p + 2, v[5]); break;
-    case 2: put16(p, v[11]); put16(p + 2, v[12]); break;
+    case 2:
+      if (req.unit == Wand) {
+        // Only expose a numeric temperature alongside an explicit valid flag.
+        put16(p, v[6] == TempValid ? v[4] : 0);
+        put16(p + 2, v[6]);
+      } else {
+        put16(p, v[11]);
+        put16(p + 2, v[12]);
+      }
+      break;
     case 3: put16(p, v[9]); p[2] = v[10]; p[3] = v[6]; break;
     case 4: put16(p, v[13]); put16(p + 2, v[14]); break;
   }
@@ -182,7 +191,7 @@ void Gateway::request(const Frame& f, uint8_t length) {
   r.w[0] = op;
   if (op == State) {
     if (p[5] || b) return reject(r, Invalid);
-    r.page = p[4]; r.extended = r.page == 4;
+    r.page = p[4]; r.extended = r.page == lastPage(r.unit);
   } else if (op >= Clear && op <= BeepOrOff) {
     if (a || b) return reject(r, Invalid);
   } else if (op == RinseOrFroth) {
@@ -201,7 +210,7 @@ void Gateway::query(const Request& r, uint8_t op, uint16_t index) {
   if (op == Capabilities) {
     if (index) return reject(r, Invalid);
     out[0] = 1;  // CAN interface revision
-    out[1] = r.unit == Mega ? 4 : 1;  // last status page
+    out[1] = lastPage(r.unit);  // last status page
     uint16_t mask = (1U << State) | (1U << Capabilities);
     if (r.unit == Mega) mask |= (1U << LineMap) | (1U << Counters);
     if (ENABLE_APPLIANCE_CONTROL)
@@ -267,9 +276,9 @@ void Gateway::complete(Result& res) {
   uint16_t* v = res.regs;
   Track& track = tracks_[r.unit == Wand];
   if (res.status == Exception && (res.exception == 2 || res.exception == 3) &&
-      r.extended && !r.can) {
-    // Older Mega v3 builds support the original 13-word status only.
-    log_.line("Legacy Mega | scale details unavailable");
+      r.extended && !r.can && r.w[0] == State) {
+    // Only USB status reads may fall back. Never resend a control.
+    if (r.unit == Mega) log_.line("Legacy Mega | scale details unavailable");
     r.extended = false;
     r.w[1] = ++cookie_;
     bus_.submit(r);
@@ -339,10 +348,18 @@ void Gateway::print(const Result& res) {
     return;
   }
   if (wand) {
-    log_.line("Steam | %s | error=%s | temperature=%u.%u C | elapsed=%u.%u s",
-        v[2] == 7 ? "OFF" : v[2] == 1 ? "ACTIVE" : v[2] ? "FAULT" : "IDLE",
-        fault(v[1] ? v[1] : v[2] == 6 ? 8 : v[2] == 5 ? 5 : 0),
-        v[4]/10U, v[4]%10U, v[5]/10U, v[5]%10U);
+    const char* state = v[2] == 7 ? "OFF" : v[2] == 1 ? "ACTIVE" : v[2] ? "FAULT" : "IDLE";
+    const char* error = fault(v[1] ? v[1] : v[2] == 6 ? 8 : v[2] == 5 ? 5 : 0);
+    if (current_.w[0] != State) {
+      log_.line("Steam | %s | error=%s", state, error);
+      return;
+    }
+    char value[16] = "unknown";
+    if (current_.extended && v[6] == TempValid)
+      snprintf(value, sizeof(value), "%u.%u C", v[4]/10U, v[4]%10U);
+    else if (current_.extended && v[6] == TempInvalid) strcpy(value, "invalid/open");
+    log_.line("Steam | %s | error=%s | temperature=%s | elapsed=%u.%u s",
+        state, error, value, v[5]/10U, v[5]%10U);
     return;
   }
   if (current_.w[0] == BeepOrOff && !v[1]) return log_.line("Mega | 1 short beep");
@@ -364,7 +381,7 @@ void Gateway::poll() {
   for (uint8_t i = 0; i < 2; ++i) {
     if (!tracks_[i].id || uint32_t(millis() - tracks_[i].checked) < PollMs) continue;
     Request r;
-    r.unit = i ? Wand : Mega; r.w[0] = State;
+    r.unit = i ? Wand : Mega; r.w[0] = State; r.extended = i == 1;
     submit(r);
     return;
   }

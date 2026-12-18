@@ -30,10 +30,10 @@ compile:
 # Nano Every uses the normal Arduino CLI library/core directories.
 GATEWAY := CAN_Modbus_Gateway
 GATEWAY_SRC := tests/gateway_tests.cpp $(wildcard $(GATEWAY)/*.cpp) $(filter-out %UsbConsole.cpp,$(CORE))
-GATEWAY_DEPS := $(GATEWAY_SRC) $(wildcard $(GATEWAY)/*.h tests/gateway/*.h motor_board_controller_2/*.h)
+GATEWAY_DEPS := $(GATEWAY_SRC) steam_wand_modbusRTU_slave/TemperatureReading.h $(wildcard $(GATEWAY)/*.h tests/gateway/*.h motor_board_controller_2/*.h)
 GATEWAY_TESTS := build/gateway-default build/gateway-uart build/gateway-write build/gateway-retry build/gateway-loopback build/gateway-bench
 
-.PHONY: test-gateway compile-gateway
+.PHONY: test-gateway compile-gateway compile-wand
 test-gateway: $(GATEWAY_TESTS)
 	@for t in $^; do echo "$$t"; ./$$t || exit 1; done
 
@@ -48,3 +48,6 @@ $(GATEWAY_TESTS): $(GATEWAY_DEPS)
 
 compile-gateway:
 	$(ARDUINO_CLI) compile --fqbn arduino:megaavr:nona4809 --warnings all --output-dir build/gateway $(GATEWAY)
+
+compile-wand:
+	$(ARDUINO_CLI) compile --fqbn arduino:megaavr:nona4809 --warnings all --output-dir build/wand steam_wand_modbusRTU_slave

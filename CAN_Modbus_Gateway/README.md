@@ -113,12 +113,17 @@ The new Mega sketch adds remote beep, fractional dispense timeout and the
 two extra status words for scale states and speed. Earlier v3 boards keep
 the six original commands. USB status falls back to the 13-word reply on
 a length/address exception. An old Mega rejects beep and fractional timeout.
-No scale or steam-wand firmware update is required for these extensions.
+Those Mega extensions require no scale or wand changes.
+
+Use the v2.5 wand and this gateway for temperature validity. USB `c.status`
+reports a temperature in °C, `invalid/open` or `unknown`. The same check
+is available on CAN wand page 2. Page 1 alone cannot verify a temperature.
 USB is a human console. The Mega's separate `@...` machine framing and
 unsolicited USB event stream remain on its own USB port.
 
 ## Classic CAN protocol
 
+Follow the [CAN master user guide](CAN_MASTER_GUIDE.md) for setup and testing.
 The [standalone CAN reference](CAN_API.md) covers the frame layout, every
 Mega and steam wand command, status pages, fault codes and worked examples.
 The default IDs are 0x200 and 0x201 at 500 kbit/s. CAN `help`, `list` and
@@ -162,6 +167,7 @@ python3 tools/gateway_can.py --channel can0 status
 python3 tools/gateway_can.py --channel can0 status 2
 python3 tools/gateway_can.py --channel can0 status 4
 python3 tools/gateway_can.py --channel can0 c.status
+python3 tools/gateway_can.py --channel can0 c.status 2
 ```
 
 | Check | Expected result |

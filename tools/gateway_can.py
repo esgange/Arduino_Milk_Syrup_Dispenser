@@ -81,7 +81,7 @@ def frames(command, args, tid, unit=None, seq=None):
         return [packet(6 if cmd == "list" else 7, index)]
     if cmd == "status" and len(args) <= 1:
         page = integer(args[0]) if args else 0
-        if not 0 <= page <= (1 if wand else 4):
+        if not 0 <= page <= (2 if wand else 4):
             raise ValueError("invalid page")
         return [packet(1, page << 8)]
     if cmd in ("clear", "abort", "beep", "off") and not args:
@@ -164,8 +164,14 @@ def decode(request, data):
         return f"{COUNTERS[request[5]]}={int.from_bytes(data[4:], 'big')}"
     page = request[4] if request[3] == 1 else 0
     if page == 1:
-        reading = f"weight={x / 10:.1f} g" if unit == 1 else f"temperature={x / 10:.1f} C"
+        reading = f"weight={x / 10:.1f} g" if unit == 1 else f"raw_temperature={x / 10:.1f} C (unverified, use c.status 2)"
         return f"{reading} elapsed={y / 10:.1f} s"
+    if page == 2 and unit == 2:
+        if y == 3:
+            return f"temperature={x / 10:.1f} C temperature_valid=true"
+        if y == 2:
+            return "temperature=invalid/open temperature_valid=false"
+        return "temperature=unavailable temperature_valid=unknown"
     if page == 2:
         return f"next={x} last={y}"
     if page == 3:

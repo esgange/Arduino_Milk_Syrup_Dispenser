@@ -3,13 +3,16 @@
 ## Nano Every CAN and Modbus master
 
 Open [CAN_Modbus_Gateway](CAN_Modbus_Gateway/README.md) for the current master board.
-See the [CAN integration guide](CAN_Modbus_Gateway/CAN_API.md) for clients using the Nano directly.
-It accepts Serial Monitor commands and standard CAN frames, using one RS-485 bus
+Start with the [CAN master user guide](CAN_Modbus_Gateway/CAN_MASTER_GUIDE.md).
+The [CAN frame reference](CAN_Modbus_Gateway/CAN_API.md) covers every operation.
+The Nano accepts Serial Monitor commands and standard CAN frames, using one RS-485 bus
 at 19200 8N1 for the Mega (slave 1) and steam wand (slave 2). On the installed
 board the master sends on **D0** to MAX485 DI and receives on **D1** from RO.
 D4 controls direction. D2 is the MCP2515 interrupt. For standard UART wiring
 set `RS485_TX_ON_D0=0` in the [gateway config](CAN_Modbus_Gateway/config.h).
 Try `stats`, `status` and `c.status` at 115200 baud.
+For a checked temperature, use this gateway and the [v2.5 steam wand](steam_wand_modbusRTU_slave/README.md).
+CAN wand status page 2 distinguishes a real zero from an invalid or open thermocouple.
 The old USB-only master uses D2 for direction and belongs on the old board only.
 The new Mega firmware adds the remote buzzer test, scale details and fractional
 dispense timeouts. Existing whole-second commands still work with earlier v3 builds.

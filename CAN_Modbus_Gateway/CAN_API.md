@@ -1,5 +1,7 @@
 # Barns dispenser CAN interface, revision 1
 
+Start with the [CAN master user guide](CAN_MASTER_GUIDE.md) for a walkthrough.
+
 A client can control the dispenser and steam wand directly over CAN. No Hamra,
 MQTT or USB session is required. The Nano Every translates each completed
 request to Modbus RTU on RS-485. The default bus uses **500 kbit/s** Classic CAN.
@@ -111,7 +113,8 @@ All controls return page 0. Status selects one page per request.
 | Page | Bytes 4–7 |
 | --- | --- |
 | 0 | Command error, system status, phase, channel. The last two bytes are zero for the wand |
-| 1 | Recorded weight or wand temperature, elapsed time, both 16-bit tenths |
+| 1 | Recorded weight or unverified raw wand temperature, then elapsed time, both 16-bit tenths |
+| 2, Wand | Temperature in tenths of °C, then sensor flags, both 16-bit. Use this page for temperature |
 | 2, Mega | Next start ID, last accepted Modbus ID, both 16-bit |
 | 3, Mega | 16-bit firmware version, actuation enabled, scale number |
 | 4, Mega | Milk state, Sauce state, scale issue, flags. See the tables below |
@@ -130,13 +133,36 @@ All controls return page 0. Status selects one page per request.
 
 Each status page samples the slave independently. Use page 4 for scale
 details. Page 1 reports the recorded dose weight, which can be unavailable.
-Page 2 contains start IDs, separate from both the line ID and CAN transaction T.
+Mega page 2 contains start IDs, separate from both the line ID and CAN transaction T.
 The gateway checks the Modbus sequence echo and result word internally.
 CAN status is polled. USB event text is local to the Mega.
 
 For the wand, consult system status even if the command error is zero.
-Status 5 is Timeout, 6 Aborted and 7 Off. Temperature can be zero when
-unavailable. Its elapsed field is updated by the wand at specific transitions.
+Status 5 is Timeout, 6 Aborted and 7 Off. Its elapsed field is updated by
+the wand at specific transitions.
+
+### Wand temperature
+
+Ask `c.help` for the highest supported page. The gateway replies with
+`01 02 1C 3E` in bytes 4–7 by default. Older gateways may advertise only
+pages 0–1 or reject page 2. Report temperature as unknown in that case.
+Wand page 2 uses a single seven-word Modbus STATUS exchange. Bytes 4–5
+contain register `0x0104` (tenths of °C) and bytes 6–7 contain `0x0106`
+(flags). Bit 1 indicates validity support and bit 0 indicates a valid
+sample. **Use the number only for `0x0003` and a successful exchange.**
+
+```text
+200  31 02 17 01 02 00 00 00    Request wand page 2
+201  31 00 02 17 00 00 00 02    Invalid/open or no valid sample yet
+201  31 00 02 17 00 00 00 03    Valid 0.0 °C
+201  31 00 02 17 02 8D 00 03    Valid 65.3 °C
+201  31 00 02 17 00 00 00 00    Unknown, legacy wand
+```
+
+Unexpected flags produce gateway error 07. A communication failure gives
+no usable measurement. Discard any cached temperature on failure. Do not
+combine the legacy page 1 number with another page's flags. This feature
+reports sensor state only. It does not change the wand's frothing logic.
 
 ### Mega start and completion
 
@@ -188,7 +214,7 @@ Earlier gateway firmware may return invalid request for these local queries.
 
 | Hex | Meaning |
 | --- | --- |
-| 00 | Valid RTU response |
+| 00 | Successful local query or validated RTU response |
 | 01 | Response timeout |
 | 02 | CRC error |
 | 03 | Unsupported function |
@@ -217,6 +243,7 @@ python3 tools/gateway_can.py list 16
 python3 tools/gateway_can.py stats 2
 python3 tools/gateway_can.py status 4
 python3 tools/gateway_can.py c.status
+python3 tools/gateway_can.py c.status 2
 python3 tools/gateway_can.py --dry-run --tid 4 --seq 2 dispense sauce4 100 90 98 20
 python3 tools/gateway_can.py --dry-run --seq 3 trigger milk1 1.5 speed
 python3 tools/gateway_can.py --dry-run --seq 4 rinse 2

@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <string.h>
 #include <math.h>
+#include "TemperatureReading.h"
 
 
 #define HAVE_L298_PULLDOWNS  1
@@ -384,20 +385,15 @@ static uint16_t faultToApiError(uint16_t st){
 
 static void buildResult(uint16_t rc, uint16_t seq, uint16_t err){
   
-  uint16_t tempx10 = 0;
-  if (tempOk && isfinite(tempC)){
-    long v = lroundf(tempC * 10.0f);
-    if (v < 0) v = 0; if (v > 65535) v = 65535;
-    tempx10 = (uint16_t)v;
-  }
+  const auto temperature = wand::reading(tempOk, tempC);
 
   regWrite(0x0100, rc);
   regWrite(0x0101, err);
   regWrite(0x0102, (uint16_t)systemStatus);
   regWrite(0x0103, seq);
-  regWrite(0x0104, tempx10);
-  
-  regWrite(0x0106, 0); regWrite(0x0107, 0); regWrite(0x0108, 0); regWrite(0x0109, 0); regWrite(0x010A, 0);
+  regWrite(0x0104, temperature.tenths);
+  regWrite(0x0106, temperature.flags);
+  regWrite(0x0107, 0); regWrite(0x0108, 0); regWrite(0x0109, 0); regWrite(0x010A, 0);
 }
 
 
@@ -816,7 +812,7 @@ void setup(){
   MODBUS_PORT.begin(MODBUS_BAUD, MODBUS_CONFIG);
   memset(regSpace, 0, sizeof(regSpace));
 
-  Serial.println(F("=== Steam Wand Modbus RTU (v2.4 | OFF status; ABORT→IDLE posture; no-malloc TX) ==="));
+  Serial.println(F("=== Steam Wand Modbus RTU (v2.5 | thermocouple validity) ==="));
   Serial.println(F("Opcodes: STATUS(1) CLEAR(2) ABORT(3) OFF(4) INIT(10) FROTH(11) CLEAN(12)"));
   Serial.println(F("Type 'help' for CLI."));
 }

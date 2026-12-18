@@ -71,6 +71,8 @@ Status ModbusManager::parse(Result& r) const {
   if (req_.unit == Mega && (v[9] != 0x300 || !v[11] || v[10] > 1 || v[8] > 23 ||
       v[7] > 6 || v[6] > 2 || v[2] > 10 || v[1] > 14)) return Unexpected;
   if (req_.unit == Wand && (v[1] > 8 || v[2] > 7)) return Unexpected;
+  if (req_.unit == Wand && req_.extended && v[6] != 0 &&
+      v[6] != TempInvalid && v[6] != TempValid) return Unexpected;
   return Ok;
 }
 

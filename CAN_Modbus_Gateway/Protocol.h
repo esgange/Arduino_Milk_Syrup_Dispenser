@@ -17,6 +17,8 @@ enum Operation : uint8_t {
   State = 1, Clear, Abort, BeepOrOff, DoseOrInit = 10, RinseOrFroth, TriggerOrClean,
   DoseTenths
 };
+constexpr uint8_t lastPage(uint8_t unit) { return unit == Mega ? 4 : 2; }
+constexpr uint16_t TempInvalid = 2, TempValid = 3;  // 0 means legacy / unknown
 inline uint16_t get16(const uint8_t *p) { return (uint16_t(p[0]) << 8) | p[1]; }
 inline void put16(uint8_t *p, uint16_t n) { p[0] = n >> 8; p[1] = n; }
 inline bool motorId(uint16_t n) {
@@ -40,7 +42,10 @@ struct Request {
     if (unit == Wand) return w[0] - DoseOrInit + 3;
     return w[0] == RinseOrFroth ? 3 : w[0] == TriggerOrClean ? 5 : 7;
   }
-  uint8_t readWords() const { return unit == Wand ? 6 : extended ? 15 : 13; }
+  uint8_t readWords() const {
+    if (unit == Wand) return extended ? 7 : 6;
+    return extended ? 15 : 13;
+  }
 };
 struct Result {
   Status status = Ok;

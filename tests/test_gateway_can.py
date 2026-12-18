@@ -36,7 +36,7 @@ class CanTest(unittest.TestCase):
     def test_local_queries(self):
         cases = (
             ("help", [], "0101170500000000", "0100011701041cfe", "dispense, rinse, trigger"),
-            ("c.help", [], "0102170500000000", "0100021701011c3e", "init, froth, clean"),
+            ("c.help", [], "0102170500000000", "0100021701021c3e", "init, froth, clean"),
             ("list", [], "0101170600000000", "01000117000f0717", "Sauce1..15 Milk1..7 Rinser=23"),
             ("list", ["4"], "0101170600040000", "0100011704020418", "Sauce4 Modbus ID=24"),
             ("list", ["16"], "0101170600100000", "010001171001010b", "Milk1 Modbus ID=11"),
@@ -52,6 +52,19 @@ class CanTest(unittest.TestCase):
                               ("off", []), ("c.list", []), ("help", ["1"])):
             with self.assertRaises(ValueError):
                 frames(command, args, 1)
+
+    def test_wand_temperature(self):
+        request, = frames("c.status", ["2"], 49)
+        self.assertEqual(request.hex(), "3102170102000000")
+        for data, text in (("00000003", "temperature=0.0 C temperature_valid=true"),
+                           ("028d0003", "temperature=65.3 C temperature_valid=true"),
+                           ("00000002", "temperature=invalid/open temperature_valid=false"),
+                           ("028d0000", "temperature=unavailable temperature_valid=unknown")):
+            self.assertEqual(decode(request, bytes.fromhex("31000217" + data)), text)
+        with self.assertRaises(ValueError):
+            frames("c.status", ["3"], 49)
+        legacy, = frames("c.status", ["1"], 2)
+        self.assertIn("unverified", decode(legacy, bytes.fromhex("0200021700000000")))
 
     def test_appliances(self):
         self.assertEqual(frames("dispense", ["sauce4", "100", "90", "98", "20"], 4, seq=2),

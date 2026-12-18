@@ -15,7 +15,7 @@ Status validate(const Request& r) {
   }
   if (r.unit != Mega && r.unit != Wand) return Invalid;
   const uint16_t *w = r.w;
-  if (w[0] == State) return r.page <= (r.unit == Mega ? 4 : 1) ? Ok : Invalid;
+  if (w[0] == State) return r.page <= lastPage(r.unit) ? Ok : Invalid;
   if (w[0] < Clear || (w[0] > BeepOrOff && w[0] < DoseOrInit) ||
       w[0] > (r.unit == Mega ? DoseTenths : TriggerOrClean)) return Unsupported;
   if (r.start()) {
@@ -91,7 +91,7 @@ bool parseLine(char* text, Request& r) {
   if (!strncmp(a[0], "c.", 2)) r.unit = Wand;
   const char* cmd = a[0] + ((legacy || r.unit == Wand) ? 2 : 0);
   uint16_t* w = r.w;
-  if (!strcmp(cmd, "status")) { w[0] = State; r.extended = r.unit == Mega; }
+  if (!strcmp(cmd, "status")) { w[0] = State; r.extended = true; }
   else if (!strcmp(cmd, "clear")) w[0] = Clear;
   else if (!strcmp(cmd, "abort")) w[0] = Abort;
   else if (r.unit == Wand) {
