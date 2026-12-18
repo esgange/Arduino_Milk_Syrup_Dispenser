@@ -1,4 +1,4 @@
-# Barns dispenser test panel
+# Barns dispenser and steam wand test panel
 
 Open **Barns Dispenser** on the PC desktop, or run this from the repository root.
 
@@ -31,9 +31,42 @@ It prompts for the Pi password if needed. Passwords are never saved by the panel
    machine and use **Clear fault** deliberately before starting again.
 6. Turn off manual control and disconnect before resuming automatic orders.
 
-The read-only view takes a snapshot on connection and on Refresh. Manual mode
-polls about every 5 seconds while idle and more frequently during a test.
+The read-only view takes a snapshot on connection, on device selection and on
+Refresh. Manual mode polls the selected device about every 5 seconds for the
+Mega or 2 seconds for the wand, and more frequently during a test.
 The weight is the Mega's recorded measurement. A dash indicates unavailable data.
+
+## Test the steam wand
+
+Select **Steam wand** and check the controller state and thermocouple. The
+wand uses Modbus unit 2 and works independently of the Mega and scales. The
+temperature comes from the wand's checked reading on CAN page 2. The recorded
+time changes at operation transitions. It can show the previous cycle while
+the current one is running.
+
+Pause automatic orders and other controllers before enabling **Manual control**.
+Check the container or drain, keep clear of steam and moving parts and keep
+physical shutoffs accessible. Select a test, enter the values and confirm the
+request. Only one panel operation can run at a time.
+
+| Control | What happens |
+| --- | --- |
+| **Initialize** | Drive the mechanism for 0.1–600 s, then return to powered standby. |
+| **Froth** | Enter a target in °C and a timeout of 0.1–600 s. Requires a verified temperature. A real zero displays as 0.0 °C. Invalid, open and unverified readings block the start. |
+| **Clean** | Set valve, steam and standby times in order. Each accepts 0–600 s and at least one must be positive. The firmware briefly switches the solenoid on even if steam time is zero. |
+| **Abort** | During an active cycle, close the solenoid, drive the motors to standby and latch Aborted. |
+| **WAND OFF** | Request disabled motor and solenoid outputs immediately. Check for the Wand off reply. This command is available in manual mode even after a missed status reply. |
+| **Clear wand** | After inspection, reset the wand state and recorded time. Use this to return from Off, Aborted or Timeout to Idle. |
+
+Times and temperatures accept one decimal place. The panel sends the existing
+[wand firmware commands](../steam_wand_modbusRTU_slave/README.md). It has no
+independent valve or motor switches. If a poll loses the checked temperature
+during a froth cycle started by this panel, the helper requests **WAND OFF**.
+The firmware itself can run to timeout without a valid temperature.
+
+Check the activity log and controller state after each test. A successful
+cycle returns to powered standby. To disable outputs, use **WAND OFF** and
+verify the reply. Leave manual control before resuming automatic orders.
 
 ## Connection handling
 
@@ -44,10 +77,11 @@ Each manual session holds a Linux abstract socket lock to exclude another copy
 of this panel. That lock does not affect MQTT or other CAN clients.
 
 If the SSH stream closes or the PC stops checking in for six seconds, the
-helper tries to abort a motor operation it started, if it is still running.
-A loss of power or communication can prevent delivery of that abort. If a
-reply is lost, stop locally if needed and inspect the cup and machine. The
-panel never automatically retries a command, clears a fault or resumes a dose.
+helper tries to stop an operation it started that is still running. It uses
+Abort for the dispenser and OFF for the wand. Loss of power or communications
+can prevent delivery. If a reply is lost, stop locally if needed and inspect
+the machine. The panel never automatically retries a command, clears a fault
+or resumes an interrupted cycle.
 
 Use the [CAN reference](../CAN_Modbus_Gateway/CAN_API.md) for operations,
 limits, timeouts and error meanings.

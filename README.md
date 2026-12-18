@@ -1,9 +1,11 @@
 # Arduino Milk/Syrup Dispenser System
 
-## PC dispenser test
+## PC dispenser and steam wand tests
 
 Run `python3 tools/dispenser_panel.py` to open the [Tkinter panel](tools/DISPENSER_PANEL.md).
-Pause automatic orders before enabling manual tests.
+Pause automatic orders before enabling manual tests. The **Steam wand** tab
+shows checked temperature and provides Initialize, Froth, Clean, Clear wand,
+Abort and WAND OFF. Abort drives the wand to standby. WAND OFF disables outputs.
 
 ## Nano Every CAN and Modbus master
 

@@ -11,11 +11,23 @@ import time
 from pathlib import Path
 
 MOTION = ("dispense", "trigger", "rinse")
+WAND = {
+    "wand_init": ("initializeSteamWand", ("seconds",)),
+    "wand_froth": ("froth", ("target", "timeout")),
+    "wand_clean": ("cleanSteamWand", ("valve", "steam", "standby")),
+    "wand_clear": ("clearSteamWandFault", ()),
+    "wand_abort": ("abortSteamWand", ()),
+    "wand_off": ("steamWandOff", ()),
+}
+STOPS = ("abort", "wand_abort", "wand_off")
 
 
 def arguments(request):
-    """Whitelist only the Mega operations and named lines in the panel."""
+    """Allow only the named panel operations, never an arbitrary gateway method."""
     op = request["op"]
+    if op in WAND:
+        method, fields = WAND[op]
+        return method, [request[k] for k in fields]
     if op in ("beep", "clear", "abort"):
         return {"beep": "beep", "clear": "clearDispenserFault", "abort": "abortDispenser"}[op], []
     if op == "rinse":
@@ -35,6 +47,17 @@ def emit(kind, **data):
     print(json.dumps(dict(kind=kind, **data), allow_nan=False), flush=True)
 
 
+def check_frame(addr, size, data):
+    if addr != 0x200 or size != 8 or data[2] != 0x17:
+        raise ValueError("Unexpected frame")
+    unit, opcode = data[1], data[3]
+    # Both units share the command numbers. Only the Mega has dose fragments.
+    if unit == 1 and opcode in (0x8A, 0x4A):
+        return
+    if unit not in (1, 2) or opcode not in (1, 2, 3, 4, 10, 11, 12, 0x8C):
+        raise ValueError("Unexpected panel command")
+
+
 def board():
     folder = Path.home() / "barns-api/automations_can_api"
     entry = (folder / "can2_protocol.py").read_text()
@@ -51,10 +74,7 @@ def board():
 
         async def send(self, packet):
             addr, size, data = g.CAN_FRAME.unpack(packet)
-            if addr != 0x200 or size != 8 or data[2] != 0x17:
-                raise ValueError("Unexpected frame")
-            if data[1] != 1 and not (data[1] == 2 and data[3] == 1):
-                raise ValueError("Only dispenser controls are allowed")
+            check_frame(addr, size, data)
             await super().send(packet)
             if data[3] in (10, 11, 12):
                 self.started = True
@@ -76,6 +96,10 @@ class Session:
         self.job = self.stop = self.query = None
         self.review = False
         self.last_read = 0.0
+        self.wand = {}
+        self.wand_read = 0.0
+        self.wand_review = False
+        self.running = None
         self.serial = 0
 
     def arm(self):
@@ -94,7 +118,7 @@ class Session:
             self.lock.close()
             self.lock = None
 
-    async def refresh(self, wand=False):
+    async def read_mega(self):
         try:
             state = await self.dev.getDispenserStatus()
             if state.get("gateway") != 0:
@@ -113,12 +137,46 @@ class Session:
                 pages[str(page)] = value
             self.last_read = time.monotonic()
             emit("snapshot", state=state, pages=pages, review=self.review)
-            if wand and not self.job_active():
-                value = await self.dev.getSteamWandStatus()
-                emit("wand", value=value)
         except Exception as exc:  # noqa: BLE001 - never strand the panel on a driver error
             self.last_read = 0
             emit("unavailable", nano=False, error=str(exc))
+
+    async def read_wand(self):
+        watching_froth = self.running == "wand_froth" and self.dev.link.bus.started
+        try:
+            value = dict(await self.dev.getSteamWandStatus())
+            if value.get("gateway") == 0 and "state" in value:
+                elapsed = await self.dev.getSteamWandStatus(1)
+                if self.stop and not self.stop.done():
+                    return
+                sample = await self.dev.getSteamWandTemperature()
+                # Page 1 has no validity flag. Never substitute its raw temperature.
+                value["elapsed"] = elapsed.get("elapsed")
+                if sample.get("success"):
+                    value["temperature_valid"] = sample["temperature_valid"]
+                    value["temperature"] = sample["temperature"]
+                else:
+                    value["sensor_error"] = sample.get("error", "No temperature reply")
+        except Exception as exc:  # noqa: BLE001 - the dispenser can still be online
+            value = {"error": str(exc)}
+        self.wand = value
+        self.wand_read = time.monotonic() if "state" in value else 0
+        emit("wand", value=value, review=self.wand_review)
+        if (
+            watching_froth
+            and self.running == "wand_froth"
+            and value.get("temperature_valid") is not True
+            and self.stop is None
+        ):
+            emit("protect", error="Temperature lost during frothing. Requesting Wand OFF.")
+            self.stop = asyncio.create_task(self.action("wand_off", "steamWandOff", []))
+
+    async def refresh(self, wand=False, mega=True):
+        try:
+            if mega:
+                await self.read_mega()
+            if wand and not (self.stop and not self.stop.done()):
+                await self.read_wand()
         finally:
             emit("refresh_done")
 
@@ -126,13 +184,24 @@ class Session:
         return any(t and not t.done() for t in (self.job, self.stop))
 
     async def action(self, op, method, args):
-        if op != "abort":
+        if op not in STOPS:
             self.dev.link.bus.started = False
+            self.running = op
         try:
             result = await getattr(self.dev, method)(*args)
         except Exception as exc:  # noqa: BLE001 - never strand the panel on a driver error
             result = {"success": False, "error": str(exc)}
         ok = result.get("success") and result.get("completed")
+        if op not in STOPS:
+            self.running = None
+        if op in WAND:
+            if op == "wand_clear" and ok:
+                self.wand_review = False
+            elif not ok or op == "wand_abort":
+                self.wand_review = True
+            self.wand_read = 0
+            emit("result", op=op, value=result, review=self.wand_review)
+            return
         if op == "clear" and ok:
             self.review = False
         if not ok and op in MOTION + ("abort",):
@@ -147,7 +216,9 @@ class Session:
             return
         if op == "refresh":
             if not (self.query and not self.query.done()):
-                self.query = asyncio.create_task(self.refresh(req.get("wand", False)))
+                self.query = asyncio.create_task(
+                    self.refresh(req.get("wand", False), req.get("mega", True))
+                )
             return
         if op in ("arm", "release"):
             if self.job_active():
@@ -164,17 +235,37 @@ class Session:
             raise ValueError("Duplicate command refused")
         self.serial = req["id"]
         method, args = arguments(req)
-        if op == "abort":
+        if op in STOPS:
             if self.stop and not self.stop.done():
-                raise ValueError("Abort pending")
+                raise ValueError("Stop pending")
+            if self.running and (op in WAND) != (self.running in WAND):
+                raise ValueError("Stop must address the running device")
+            # Abort drives the wand motors. OFF is available even without status.
+            if op == "wand_abort" and not (
+                self.wand_read
+                and self.wand.get("state") == 1
+                and time.monotonic() - self.wand_read < 8
+            ):
+                raise ValueError("Abort requires an active wand. Use Wand OFF to disable outputs.")
             self.stop = asyncio.create_task(self.action(op, method, args))
             return
         if self.job_active():
             raise ValueError("Only one command at a time")
-        if not self.last_read or time.monotonic() - self.last_read > 8:
+        last_read = self.wand_read if op in WAND else self.last_read
+        if not last_read or time.monotonic() - last_read > 8:
             raise ValueError("Refresh before sending a command")
-        if self.review and op != "clear":
+        if op in WAND:
+            if self.wand.get("state") == 1:
+                raise ValueError("Wand active")
+            if op != "wand_clear" and (
+                self.wand_review or self.wand.get("state") != 0 or not self.wand.get("success")
+            ):
+                raise ValueError("Inspect the wand and clear its state first")
+            if op == "wand_froth" and self.wand.get("temperature_valid") is not True:
+                raise ValueError("Frothing requires a valid thermocouple reading")
+        elif self.review and op != "clear":
             raise ValueError("Inspect delivery and clear the fault first")
+        self.stop = None
         self.job = asyncio.create_task(self.action(op, method, args))
 
     async def shutdown(self):
@@ -182,8 +273,11 @@ class Session:
             if self.job and not self.job.done() and self.dev.busy:
                 # Prevent a pending preflight from starting after the PC disappears.
                 self.dev.busy[1].set()
-                if self.dev.link.bus.started and not self.dev.stopping:
-                    await self.dev.abortDispenser()
+                if self.dev.link.bus.started and not self.dev.stopping and not self.stop:
+                    if self.dev.busy[0] == 2:
+                        await self.dev.steamWandOff()
+                    else:
+                        await self.dev.abortDispenser()
             if self.stop and not self.stop.done():
                 await self.stop
         finally:

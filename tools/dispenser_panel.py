@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Barns dispenser bench panel. Connects through the Raspberry Pi over SSH."""
+"""Barns dispenser and steam wand panel. Connects through the Raspberry Pi over SSH."""
 
 import time
 import tkinter as tk
@@ -7,14 +7,15 @@ from datetime import datetime
 from tkinter import messagebox, simpledialog, ttk
 
 try:
-    from .panel_link import HOST, Connection, command, line_label
+    from .panel_link import HOST, Connection, command, line_label, wand_command
 except ImportError:
-    from panel_link import HOST, Connection, command, line_label
+    from panel_link import HOST, Connection, command, line_label, wand_command
 
 BG, PAPER, INK, MUTED = "#f0f4f6", "#ffffff", "#122c3c", "#567080"
 TEAL, TEAL2, PALE = "#006d66", "#005650", "#dff4ee"
 RED, AMBER, EDGE = "#b72d3a", "#9c530e", "#d7e1e5"
 FONT = "Ubuntu"
+WAND_LABELS = {"init": "Initialize", "froth": "Froth", "clean": "Clean"}
 
 
 def label(parent, text="", size=10, color=INK, bold=False, **kw):
@@ -56,7 +57,7 @@ def card(parent):
 class Panel:
     def __init__(self, root):
         self.root = root
-        root.title("Barns  ·  Dispenser test")
+        root.title("Barns  ·  Dispenser and steam wand")
         root.configure(bg=BG)
         root.geometry("1000x742")
         root.minsize(908, 700)
@@ -73,7 +74,12 @@ class Panel:
         self.link = None
         self.connected = self.manual = self.switching = self.waiting = False
         self.review = self.abort_sent = False
-        self.last_wand = 0
+        self.last_wand = self.wand_recent = 0
+        self.wand = {}
+        self.wand_review = False
+        self.wand_mode = "init"
+        self.last_wand_status = None
+        self.refresh_pending = False
         self.busy = ""
         self.state = {}
         self.pages = {}
@@ -91,6 +97,12 @@ class Panel:
                 "speed": "LOW",
                 "trigger_time": "1",
                 "rinse_time": "1",
+                "init_time": "1",
+                "target": "65",
+                "froth_time": "20",
+                "valve": "1",
+                "steam": "2",
+                "standby": "3",
             }.items()
         }
         self.fields = []
@@ -111,7 +123,7 @@ class Panel:
         )
         icon.create_line(13, 24, 15, 28, 19, 29, fill=INK, width=2, smooth=True)
         label(top, "Barns", 16, "#66dfc8", True).pack(side="left")
-        label(top, "  /  Dispenser test", 16, PAPER, True).pack(side="left")
+        label(top, "  /  Dispenser & steam wand", 16, PAPER, True).pack(side="left")
         self.connect_btn = button(top, "Connect", self.toggle_connection, TEAL, PAPER)
         self.connect_btn.pack(side="right", padx=(14, 0))
         self.endpoint = label(top, f"Pi  ·  {HOST}", 10, "#d0e3ea")
@@ -162,15 +174,18 @@ class Panel:
         main.columnconfigure(0, weight=11, uniform="split")
         main.columnconfigure(1, weight=10, uniform="split")
         left, right = card(main), card(main)
+        self.mega_box = right
+        self.wand_box = card(main)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
         right.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
-        for box in (left, right):
+        for box in (left, right, self.wand_box):
             box.configure(padx=17, pady=15)
         tabs = tk.Frame(left, bg=BG)
         tabs.pack(fill="x")
         self.tabs = {}
-        for name in ("dispense", "trigger", "rinse"):
-            tab = button(tabs, name.title(), lambda n=name: self.show_mode(n))
+        for name in ("dispense", "trigger", "rinse", "wand"):
+            title = "Steam wand" if name == "wand" else name.title()
+            tab = button(tabs, title, lambda n=name: self.show_mode(n))
             tab.pack(side="left", fill="x", expand=True)
             self.tabs[name] = tab
         self.run = button(left, "Dispense", self.start, TEAL, PAPER)
@@ -214,6 +229,7 @@ class Panel:
         self.abort.configure(activebackground="#9f1f30", activeforeground=PAPER)
         for i, b in enumerate((self.beep, self.clear, self.abort)):
             b.pack(side="left", fill="x", expand=True, padx=(0, 7 if i < 2 else 0))
+        self.wand_layout()
         history = card(body)
         history.pack(fill="both", expand=True, pady=(14, 0))
         bar = tk.Frame(history, bg=PAPER, padx=14, pady=6)
@@ -240,6 +256,82 @@ class Panel:
         self.history.pack(fill="both", expand=True)
         for tag, col in (("time", MUTED), ("ok", TEAL), ("bad", RED), ("info", INK)):
             self.history.tag_configure(tag, foreground=col)
+
+    def wand_layout(self):
+        box = self.wand_box
+        head = tk.Frame(box, bg=PAPER)
+        head.pack(fill="x")
+        label(head, "Steam wand", 13, INK, True).pack(side="left")
+        self.wand_state = label(head, "Waiting", 11, MUTED, True)
+        self.wand_state.pack(side="right")
+        label(box, "Temperature", 10, MUTED).pack(fill="x", pady=(14, 0))
+        self.temperature = label(box, "—", 24, INK, True)
+        self.temperature.pack(fill="x")
+        self.sensor = label(box, "Thermocouple unchecked", 10, MUTED, True)
+        self.sensor.pack(fill="x")
+        self.wand_elapsed = label(box, "Recorded time   —", 11, INK)
+        self.wand_elapsed.pack(fill="x", pady=(12, 6))
+        self.wand_info = label(box, "", 10, MUTED, True, wraplength=370, justify="left")
+        self.wand_info.pack(fill="x")
+        actions = tk.Frame(box, bg=PAPER)
+        actions.pack(side="bottom", fill="x")
+        self.wand_clear = button(actions, "Clear wand", self.clear_wand)
+        self.wand_abort = button(actions, "Abort", lambda: self.stop_wand("wand_abort"))
+        self.wand_off = button(actions, "WAND OFF", lambda: self.stop_wand("wand_off"), RED, PAPER)
+        self.wand_off.configure(activebackground="#9f1f30", activeforeground=PAPER)
+        for i, b in enumerate((self.wand_clear, self.wand_abort, self.wand_off)):
+            b.pack(side="left", fill="x", expand=True, padx=(0, 7 if i < 2 else 0))
+        label(
+            box,
+            "Abort drives motors to standby. OFF disables outputs.",
+            10,
+            AMBER,
+            wraplength=365,
+            justify="left",
+        ).pack(side="bottom", fill="x", pady=(4, 9))
+
+    def wand_form(self):
+        self.wand_tabs = {}
+        choices = tk.Frame(self.form, bg=PAPER)
+        choices.grid(row=0, columnspan=2, sticky="ew", pady=(4, 7))
+        for key, title in WAND_LABELS.items():
+            active = key == self.wand_mode
+            b = button(
+                choices,
+                title,
+                lambda k=key: self.choose_wand(k),
+                TEAL if active else PAPER,
+                PAPER if active else MUTED,
+            )
+            b.pack(side="left", fill="x", expand=True)
+            self.wand_tabs[key] = b
+        if self.wand_mode == "init":
+            self.field("init_time", "Duration (s)", 1, wide=True)
+            hint = (
+                "Drives the wand mechanism for the selected time, then returns to powered standby."
+            )
+        elif self.wand_mode == "froth":
+            self.field("target", "Target (°C)", 1)
+            self.field("froth_time", "Timeout (s)", 1, 1)
+            hint = "Requires a valid thermocouple reading. Runs until the target or timeout."
+        else:
+            self.field("valve", "Valve (s)", 1)
+            self.field("steam", "Steam (s)", 1, 1)
+            self.field("standby", "Standby (s)", 2)
+            hint = "Cleaning can release steam, even at 0 s."
+        clean = self.wand_mode == "clean"
+        label(
+            self.form,
+            hint,
+            10,
+            AMBER if clean else MUTED,
+            wraplength=175 if clean else 370,
+            justify="left",
+        ).grid(row=2, column=int(clean), columnspan=1 if clean else 2, sticky="w", padx=6, pady=8)
+
+    def choose_wand(self, key):
+        self.wand_mode = key
+        self.show_mode("wand")
 
     def field(self, key, title, row, col=0, choices=None, wide=False):
         frame = tk.Frame(self.form, bg=PAPER)
@@ -282,13 +374,30 @@ class Panel:
         self.fields.append(field)
 
     def show_mode(self, mode):
+        changed_device = (self.mode == "wand") != (mode == "wand")
         self.mode = mode
         for w in self.form.winfo_children():
             w.destroy()
         self.fields.clear()
         for k, b in self.tabs.items():
             b.configure(bg=PALE if k == mode else BG, fg=TEAL if k == mode else MUTED)
-        if mode != "rinse":
+        if mode == "wand":
+            self.mega_box.grid_remove()
+            self.wand_box.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+            self.wand_form()
+            self.run.configure(
+                text={
+                    "init": "Initialize wand…",
+                    "froth": "Start frothing…",
+                    "clean": "Start cleaning…",
+                }[self.wand_mode]
+            )
+        else:
+            self.wand_box.grid_remove()
+            self.mega_box.grid()
+        if changed_device:
+            self.refresh_selected()
+        if mode in ("dispense", "trigger"):
             self.field(
                 "line",
                 "Ingredient line",
@@ -312,7 +421,7 @@ class Panel:
                 wraplength=360,
                 justify="left",
             ).grid(row=2, columnspan=2, sticky="w", pady=9)
-        else:
+        elif mode == "rinse":
             self.field("rinse_time", "Rinse duration (s)", 0, wide=True)
             label(
                 self.form,
@@ -322,9 +431,12 @@ class Panel:
                 wraplength=360,
                 justify="left",
             ).grid(row=1, columnspan=2, sticky="w", pady=12)
-        self.run.configure(
-            text={"dispense": "Dispense…", "trigger": "Run timed test…", "rinse": "Rinse…"}[mode]
-        )
+        if mode != "wand":
+            self.run.configure(
+                text={"dispense": "Dispense…", "trigger": "Run timed test…", "rinse": "Rinse…"}[
+                    mode
+                ]
+            )
         self.controls()
 
     def clear_log(self):
@@ -347,18 +459,98 @@ class Panel:
             text="●  " + text, fg=MUTED if ok is None else TEAL if ok else AMBER
         )
 
-    def reset_status(self):
+    def reset_status(self, mega_only=False):
         self.recent = 0
         self.state = {}
         self.pages = {}
-        for key in self.badges:
+        for key in ("nano", "mega", "sauce", "milk"):
             self.badge(key, "Unknown")
         for v in self.metrics.values():
             v.configure(text="—")
         self.state_text.configure(text="Waiting", fg=MUTED)
         self.fault.configure(text="No reading yet", fg=MUTED)
         self.last_phase = self.last_status = None
-        self.last_wand = 0
+        if not mega_only:
+            self.last_wand = self.wand_recent = 0
+            self.last_wand_status = None
+            self.wand = {}
+            self.badge("wand", "Unknown")
+            self.wand_state.configure(text="Waiting", fg=MUTED)
+            self.temperature.configure(text="—")
+            self.sensor.configure(text="Thermocouple unchecked", fg=MUTED)
+            self.wand_elapsed.configure(text="Recorded time   —")
+            self.wand_info.configure(text="")
+
+    def wand_snapshot(self, event):
+        self.wand = v = event["value"]
+        self.wand_review |= event.get("review", False)
+        self.last_wand = time.monotonic()
+        self.wand_recent = self.last_wand if "state" in v else 0
+        self.wand_time = datetime.now().strftime("%H:%M:%S")
+        state = v.get("state")
+        name = v.get("state_text", "No reply")
+        if v.get("gateway") is not None:
+            self.badge("nano", "Online", True)
+        elif not self.recent or time.monotonic() - self.recent >= 8:
+            self.badge("nano", "No reply", False)
+        ok = v.get("success", False)
+        self.badge("wand", name, ok or state == 7)
+        self.wand_state.configure(text=name, fg=TEAL if ok else MUTED if state == 7 else RED)
+        valid = v.get("temperature_valid")
+        reading = f"{v['temperature']:.1f} °C" if valid is True else "—"
+        self.temperature.configure(text=reading)
+        sensor = {True: "Valid", False: "Invalid / open", None: "Unverified"}[valid]
+        self.sensor.configure(text="Thermocouple   ·   " + sensor, fg=TEAL if valid else AMBER)
+        elapsed = v.get("elapsed")
+        duration = f"{elapsed:.1f} s" if elapsed is not None else "—"
+        self.wand_elapsed.configure(text="Recorded time   " + duration)
+        if state == 7:
+            info = "Outputs disabled. Clear wand to return to idle."
+        elif not ok:
+            info = (
+                v.get("error", "No wand reply")
+                if state is None
+                else name + ". Inspect before clearing."
+            )
+        elif self.wand_review:
+            info = "Inspect the wand before clearing."
+        elif valid is not True:
+            info = "Froth unavailable. Check the thermocouple."
+        else:
+            info = "Cycle in progress" if state == 1 else "Ready for a wand test"
+        self.wand_info.configure(
+            text=info, fg=TEAL if ok and valid and not self.wand_review else AMBER
+        )
+        status = (name, v.get("error"), sensor, v.get("sensor_error"))
+        if status != self.last_wand_status:
+            detail = v.get("sensor_error") or (reading if valid else sensor)
+            self.log(
+                f"Wand  ·  {name}  ·  {detail if state is not None else info}",
+                "ok" if ok and valid else "bad",
+            )
+            self.last_wand_status = status
+
+    def wand_available(self):
+        return (
+            self.connected
+            and self.manual
+            and not self.switching
+            and self.mode == "wand"
+            and not self.busy
+            and not self.abort_sent
+            and bool(self.wand_recent)
+            and time.monotonic() - self.wand_recent < 8
+            and self.wand.get("state") != 1
+        )
+
+    def wand_ready(self):
+        return (
+            self.wand_available()
+            and self.wand.get("success")
+            and self.wand.get("state") == 0
+            and not self.wand_review
+            and (self.wand_mode != "froth" or self.wand.get("temperature_valid") is True)
+        )
 
     def controls(self):
         fresh = self.connected and time.monotonic() - self.recent < 8 and bool(self.pages)
@@ -380,10 +572,25 @@ class Panel:
             if str(widget.cget("state")) != mode:
                 widget.configure(state=mode)
 
-        enable(self.run, ready)
-        enable(self.beep, ready)
-        enable(self.clear, avail)
-        enable(self.abort, operator and not self.abort_sent)
+        wand = self.mode == "wand"
+        start = self.wand_ready() if wand else ready
+        stop = operator and not self.abort_sent
+        enable(self.run, start)
+        enable(self.beep, not wand and ready)
+        enable(self.clear, not wand and avail)
+        enable(self.abort, not wand and stop)
+        enable(self.wand_clear, self.wand_available())
+        enable(self.wand_off, wand and stop)
+        enable(
+            self.wand_abort,
+            wand
+            and stop
+            and self.wand.get("state") == 1
+            and time.monotonic() - self.wand_recent < 8,
+        )
+        if wand:
+            for b in self.wand_tabs.values():
+                enable(b, not busy)
         enable(self.refresh_btn, self.connected and not self.waiting)
         enable(self.manual_check, self.connected and not busy and not self.switching)
         enable(self.connect_btn, not busy and (not self.link or self.connected))
@@ -393,29 +600,32 @@ class Panel:
             state = "disabled" if busy else "readonly" if isinstance(w, ttk.Combobox) else "normal"
             if str(w.cget("state")) != state:
                 w.configure(state=state)
+        review = self.wand_review if wand else self.review
         notice = (
-            "Inspect delivery before clearing."
-            if self.review
+            ("Inspect the wand before clearing." if wand else "Inspect delivery before clearing.")
+            if review
             else "Keep automatic orders paused throughout this test."
             if self.manual
             else "Read only. Pause automatic orders before testing."
         )
-        self.notice.configure(text=notice, fg=AMBER if self.manual or self.review else MUTED)
+        self.notice.configure(text=notice, fg=AMBER if self.manual or review else MUTED)
+        recent = self.wand_recent if wand else self.recent
         age = (
             "Offline"
             if not self.connected
             else "Waiting for status"
-            if not self.recent
+            if not recent
             else (
-                "Updated " + str(int(time.monotonic() - self.recent)) + " s ago"
-                if fresh
-                else "Last check · " + self.sample_time
+                "Updated " + str(int(time.monotonic() - recent)) + " s ago"
+                if time.monotonic() - recent < 8
+                else "Last check · " + (self.wand_time if wand else self.sample_time)
             )
         )
         self.fresh.configure(text=age)
         for b, on, color in (
-            (self.run, ready, TEAL),
-            (self.abort, operator and not self.abort_sent, RED),
+            (self.run, start, TEAL),
+            (self.abort, stop and not wand, RED),
+            (self.wand_off, stop and wand, RED),
         ):
             expected = color if on else "#e3eaed"
             if b.cget("bg") != expected:
@@ -436,7 +646,10 @@ class Panel:
 
     def disconnect(self, error=None):
         if self.busy or self.abort_sent:
-            self.review = True
+            if self.mode == "wand":
+                self.wand_review = True
+            else:
+                self.review = True
             self.log(
                 "Connection lost during an operation. Inspect the machine. Stop is unconfirmed.",
                 "bad",
@@ -444,6 +657,7 @@ class Panel:
         if self.link:
             self.link.exit.set()
         self.link = None
+        self.refresh_pending = False
         self.connected = self.manual = self.switching = self.waiting = self.abort_sent = False
         self.busy = ""
         self.manual_var.set(False)
@@ -469,16 +683,28 @@ class Panel:
             self.link.send("arm" if arm else "release")
             self.controls()
 
-    def refresh(self, wand=False):
+    def refresh_selected(self):
+        if self.waiting:
+            self.refresh_pending = True
+        else:
+            self.refresh(wand=self.mode == "wand", mega=self.mode != "wand")
+
+    def refresh(self, wand=False, mega=True):
         if self.connected and not self.waiting:
             self.waiting = True
             self.refreshed = time.monotonic()
-            self.link.send("refresh", wand=wand)
-            if wand:
+            self.link.send("refresh", wand=wand, mega=mega)
+            if wand and not self.last_wand:
                 self.badge("wand", "Checking…")
 
     def send_action(self, request):
-        if not self.connected or not self.manual or self.busy or self.abort_sent:
+        if (
+            self.mode == "wand"
+            or not self.connected
+            or not self.manual
+            or self.busy
+            or self.abort_sent
+        ):
             return
         if time.monotonic() - self.recent >= 8 or self.state.get("state") == 1:
             self.log("Refresh and check the controller before starting.", "bad")
@@ -504,6 +730,9 @@ class Panel:
 
     def start(self):
         values = {k: v.get() for k, v in self.vars.items()}
+        if self.mode == "wand":
+            self.start_wand(values)
+            return
         values["seconds"] = values.get(self.mode + "_time", "")
         try:
             request = command(self.mode, values["line"], values)
@@ -540,6 +769,58 @@ class Panel:
         ):
             self.send_action(request)
 
+    def start_wand(self, values):
+        if not self.wand_ready():
+            return
+        try:
+            request = wand_command(self.wand_mode, values)
+        except ValueError as e:
+            messagebox.showerror("Check wand settings", str(e), parent=self.root)
+            return
+        details = {
+            "init": "Initialize for {seconds:g} s",
+            "froth": "Froth to {target:g} °C  ·  Timeout {timeout:g} s",
+            "clean": "Clean  ·  Valve {valve:g} s  ·  Steam {steam:g} s  ·  Standby {standby:g} s",
+        }[self.wand_mode].format(**request)
+        if request.get("steam") == 0:
+            details += "\nThe steam solenoid still switches on briefly at 0 s."
+        if messagebox.askokcancel(
+            "Start steam wand?",
+            details
+            + "\n\nCheck the wand and container or drain. Keep clear of steam and moving parts.",
+            default="cancel",
+            parent=self.root,
+        ):
+            self.send_wand(request, details)
+
+    def clear_wand(self):
+        if messagebox.askokcancel(
+            "Clear wand state?",
+            "Inspect the wand first. Clear resets its fault and recorded time and returns it to idle.",
+            default="cancel",
+            parent=self.root,
+        ):
+            self.send_wand({"op": "wand_clear"}, "Clear")
+
+    def send_wand(self, request, details):
+        # The panel may receive newer status while the confirmation dialog is open.
+        if not (self.wand_available() if request["op"] == "wand_clear" else self.wand_ready()):
+            self.log("Wand state changed. Check the current reading before starting.", "bad")
+            self.refresh_selected()
+            return
+        self.busy = request["op"]
+        self.log("Wand request  ·  " + details)
+        self.link.send(**request)
+        self.controls()
+
+    def stop_wand(self, op):
+        if self.mode == "wand" and self.connected and self.manual and not self.abort_sent:
+            self.abort_sent = True
+            self.link.send(op)
+            action = "OFF" if op == "wand_off" else "abort to powered standby"
+            self.log(f"Wand {action} requested. Waiting for confirmation.", "bad")
+            self.controls()
+
     def clear_fault(self):
         if messagebox.askokcancel(
             "Clear controller state?",
@@ -550,7 +831,7 @@ class Panel:
             self.send_action({"op": "clear"})
 
     def abort_run(self):
-        if self.connected and self.manual and not self.abort_sent:
+        if self.mode != "wand" and self.connected and self.manual and not self.abort_sent:
             self.abort_sent = True
             self.link.send("abort")
             self.log("Abort requested. Waiting for confirmation.", "bad")
@@ -636,18 +917,21 @@ class Panel:
         elif kind == "lost":
             self.disconnect(e["error"])
         elif kind == "mode":
-            self.recent = self.refreshed = 0
+            self.recent = self.wand_recent = self.refreshed = 0
             self.manual = e["armed"]
             self.switching = False
             self.manual_var.set(self.manual)
             self.log(
                 "Manual control enabled. Keep orders paused." if self.manual else "Read-only mode."
             )
-            self.refresh()
+            self.refresh_selected()
         elif kind == "refresh_done":
             self.waiting = False
+            if self.refresh_pending:
+                self.refresh_pending = False
+                self.refresh_selected()
         elif kind == "unavailable":
-            self.reset_status()
+            self.reset_status(mega_only=True)
             self.badge("nano", "Online" if e["nano"] else "No reply", e["nano"])
             self.badge("mega", "No reply", False)
             self.fault.configure(text=e["error"] or "Status unavailable", fg=RED)
@@ -659,12 +943,13 @@ class Panel:
         elif kind == "snapshot":
             self.snapshot(e)
         elif kind == "wand":
-            v = e["value"]
-            self.last_wand = time.monotonic()
-            self.badge("wand", v.get("state_text", "No reply"), v.get("success", False))
+            self.wand_snapshot(e)
+        elif kind == "protect":
+            self.abort_sent = True
+            self.log(e["error"], "bad")
         elif kind in ("result", "refused"):
             op = e["op"]
-            if op == "abort":
+            if op in ("abort", "wand_abort", "wand_off"):
                 self.abort_sent = False
             elif op == self.busy:
                 self.busy = ""
@@ -675,18 +960,28 @@ class Panel:
             else:
                 v = e["value"]
                 success = v.get("success") and v.get("completed")
-                if success and op == "clear":
-                    self.review = False
-                self.review = self.review or e["review"]
+                if op.startswith("wand_"):
+                    if success and op == "wand_clear":
+                        self.wand_review = False
+                    self.wand_review |= e["review"]
+                else:
+                    if success and op == "clear":
+                        self.review = False
+                    self.review |= e["review"]
                 detail = v.get("error", "Outcome unknown")
                 if success:
                     detail = "Confirmed"
                     if op == "dispense":
                         detail += f"  ·  {v['weight']:.1f} g in {v['elapsed']:.1f} s"
-                self.log(op.title() + "  ·  " + detail, "ok" if success else "bad")
-            self.recent = 0
+                self.log(
+                    op.replace("_", " ").title() + "  ·  " + detail, "ok" if success else "bad"
+                )
+            if self.mode == "wand":
+                self.wand_recent = 0
+            else:
+                self.recent = 0
             self.refreshed = 0
-            self.refresh()
+            self.refresh_selected()
         self.controls()
 
     def tick(self):
@@ -695,9 +990,13 @@ class Panel:
             while self.link and not self.link.events.empty():
                 self.event(self.link.events.get_nowait())
             if self.connected:
-                cadence = 0.85 if self.busy else 5
+                wand = self.mode == "wand"
+                cadence = 0.75 if self.busy else 2 if wand else 5
                 if self.manual and time.monotonic() - self.refreshed >= cadence:
-                    self.refresh(not self.busy and time.monotonic() - self.last_wand > 30)
+                    if wand:
+                        self.refresh(wand=True, mega=False)
+                    else:
+                        self.refresh(not self.busy and time.monotonic() - self.last_wand > 30)
         self.controls()
         self.root.after(120, self.tick)
 
@@ -705,7 +1004,9 @@ class Panel:
         if self.busy or self.abort_sent:
             messagebox.showwarning(
                 "Operation in progress",
-                "Wait for completion or press ABORT before closing.",
+                "Wait for completion or press "
+                + ("WAND OFF" if self.mode == "wand" else "ABORT")
+                + " before closing.",
                 parent=self.root,
             )
             return

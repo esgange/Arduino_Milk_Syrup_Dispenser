@@ -22,6 +22,26 @@ def quantity(text, label, low, high):
     return float(text)
 
 
+def wand_command(mode, values):
+    if mode == "init":
+        return {"op": "wand_init", "seconds": quantity(values["init_time"], "Duration", 0.1, 600)}
+    if mode == "froth":
+        return {
+            "op": "wand_froth",
+            "target": quantity(values["target"], "Temperature (°C)", 0.1, 6553.5),
+            "timeout": quantity(values["froth_time"], "Timeout", 0.1, 600),
+        }
+    if mode == "clean":
+        times = {
+            k: quantity(values[k], k.title() + " time", 0, 600)
+            for k in ("valve", "steam", "standby")
+        }
+        if not any(times.values()):
+            raise ValueError("Set at least one cleaning interval above zero.")
+        return {"op": "wand_clean", **times}
+    raise ValueError("Unknown wand operation")
+
+
 def command(mode, line, values):
     if mode == "rinse":
         return {"op": mode, "seconds": quantity(values["seconds"], "Rinse seconds", 0.1, 600)}
