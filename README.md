@@ -1,5 +1,10 @@
 # Arduino Milk/Syrup Dispenser System
 
+## PC dispenser test
+
+Run `python3 tools/dispenser_panel.py` to open the [Tkinter panel](tools/DISPENSER_PANEL.md).
+Pause automatic orders before enabling manual tests.
+
 ## Nano Every CAN and Modbus master
 
 Open [CAN_Modbus_Gateway](CAN_Modbus_Gateway/README.md) for the current master board.
