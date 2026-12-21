@@ -131,13 +131,17 @@ The other scale shows `not checked`. Trigger and rinse skip both probes.
 If a scale reports an old dose while idle (`in use`), diagnostic reads of
 that address pause for 1.2 s to let the Nano expire the dose.
 
-If a 100 g dose reads 0.3 g just before motor start, the Mega goes back to
-`TARING` and waits for three fresh readings at or below 0.2 g. Keep the cup
-still and leave the command running. The Mega repeats the relay delays
-before starting. The original 5 s tare deadline and dispense timeout still
-apply. The scale can show `ready` during this check because it is already
-providing valid weights. A pre-start target hit or cutoff reports
-`cutoff reached before motor start`.
+For a 100 g dose, a 0.6 g reading just before motor start returns the Mega
+to `TARING`. Leave the cup still. Three fresh readings such as 0.5, 0.4
+and 0.5 g pass the check. The Mega repeats the relay delays and requires
+a fresh reading at or below 0.5 g before it can start. It keeps the
+original tare, so drips still count. The scale can show `ready` during
+the check because it is already providing valid weights.
+
+If zero is still unconfirmed 5 s after command acceptance, look for
+`ScaleFault` and `tare timed out`. Each retry uses the remaining time.
+A shorter recipe timeout can stop the operation earlier. A pre-start
+target hit or cutoff reports `cutoff reached before motor start`.
 
 A failed tare request can produce
 `dispense rejected | ScaleFault | Sauce scale tare request failed`.

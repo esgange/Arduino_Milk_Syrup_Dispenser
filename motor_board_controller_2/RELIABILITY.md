@@ -47,7 +47,7 @@ after cutoff. There is no additional cup capacity setting or per-recipe timeout.
 
 | Condition | Response |
 | --- | --- |
-| Tare pending | Motors stay off. A reading above 0.2 g but below cutoff before the motor starts resets the three-reading check, including during relay settling. The original tare stays in effect. The 5 s tare deadline and command timeout continue to run. |
+| Tare pending | Motors stay off. A reading above 0.5 g but below cutoff before the motor starts resets the three-reading check, including during relay settling. The original tare stays in effect. The 5 s tare deadline and command timeout continue to run. |
 | Cutoff reached before motor start | A target hit from the Nano or weight at or above the cutoff stops the command with ScaleFault. The Mega keeps the motor off. |
 | Negative weight | A fresh negative average counts as 0.0 g, including after tare. A sustained negative reading can keep a dose running through the LOW extension. |
 | Over 999.0 g after tare | The Nano reports over-range. The Mega stops its outputs and latches `OverLoad` (status 10, error 14) even during final settling. Check the actual contents before clearing. |

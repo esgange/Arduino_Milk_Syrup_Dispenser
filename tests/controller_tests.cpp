@@ -985,8 +985,8 @@ static void testUsbDispenseEvents() {
   assert(drainUsb(usb).find("dispense accepted") == 0);
   assert(notices(usb) == "[event] TARING | Sauce scale | motor=Sauce4 | elapsed=0.0 s\r\n");
   r.advance(3100); assert(notices(usb).find("[event] Tare ready") == 0);
-  r.hw.sample.weightX10 = 3; r.advance(150);
-  assert(notices(usb) == "[event] Checking zero again | motor=Sauce4 | weight=0.3 g | elapsed=3.1 s\r\n");
+  r.hw.sample.weightX10 = 6; r.advance(150);
+  assert(notices(usb) == "[event] Checking zero again | motor=Sauce4 | weight=0.6 g | elapsed=3.1 s\r\n");
   r.hw.sample.weightX10 = 0; r.advance(300);
   const auto running = notices(usb);
   assert(running.find("Tare ready") < running.find("Relay settling | speed=HIGH"));
@@ -1331,6 +1331,34 @@ static void testScaleStatusAndReadyStart() {
   feedUsb(debug, "clear\n"); drainUsb(debug);
   assert(fail.c.scaleIssue() == ScaleIssue::None && !fail.hw.starts);
 }
+static void testTareNoise() {
+  // Match the measured noise on both scales. Cross millis() rollover between
+  // tare and pump enable, with a single outlier among the first three samples.
+  for (uint16_t id : {22, 24, 11}) {
+    Rig r(true, UINT32_MAX - 3600);
+    assert(r.c.execute(dispense(id)) == None);
+    r.advance(2950);
+    for (uint16_t weight : {3, 5, 6, 5, 4, 5}) {
+      r.hw.sample.weightX10 = weight;
+      r.advance(50);
+      assert(!r.hw.starts && r.c.fault() == None);
+    }
+    assert(r.c.phase() == Phase::DeadTime);
+    r.advance(149); assert(!r.hw.starts);
+    r.advance(1);
+    assert(r.hw.active == channelFromId(id) && r.hw.starts == 1 && r.c.weight() == 5);
+    assert(r.hw.armedScale == (id == 24 ? 2 : 1) && !r.hw.cancels && r.hw.saves == 1);
+    // A reading over the zero tolerance after startup is ingredient weight.
+    r.hw.sample.weightX10 = 6; r.advance(50);
+    assert(r.c.phase() == Phase::Running && r.c.weight() == 6 && r.hw.starts == 1);
+  }
+  // The wider tolerance must never bypass the cutoff on a tiny dose.
+  Rig tiny;
+  auto c = dispense(); c.targetX10 = 5;
+  assert(tiny.c.execute(c) == None);
+  tiny.hw.sample.weightX10 = 5; tiny.advance(3000);
+  assert(tiny.c.scaleIssue() == ScaleIssue::PreStartCutoff && !tiny.hw.starts);
+}
 static void testZeroRetry() {
   // Disturb the scale during motor-off delay, at relay selection, and on
   // the exact fresh sample that would otherwise enable the motor.
@@ -1340,15 +1368,15 @@ static void testZeroRetry() {
     c.seq = 1;
     assert(r.c.execute(c, true) == None);
     r.advance(at - 1);
-    r.hw.sample.weightX10 = 3; r.advance(1);
+    r.hw.sample.weightX10 = 6; r.advance(1);
     assert(r.c.phase() == Phase::Taring && r.c.fault() == None && !r.hw.starts);
-    assert(!r.hw.sounding && r.c.weight() == 3 && r.hw.armedScale == 2);
+    assert(!r.hw.sounding && r.c.weight() == 6 && r.hw.armedScale == 2);
     assert(r.c.execute(c, true) == Busy && r.c.execute(cmd(Clear)) == Busy);
-    r.hw.sample.weightX10 = 2; r.advance(100);  // Two good readings.
+    r.hw.sample.weightX10 = 5; r.advance(100);  // Two good readings.
     r.hw.frozen = true; r.advance(50);       // A duplicate must not count.
     assert(r.c.phase() == Phase::Taring && !r.hw.high);
     r.hw.frozen = false;
-    r.hw.sample.weightX10 = 3; r.advance(50);  // Start the count over again.
+    r.hw.sample.weightX10 = 6; r.advance(50);  // Start the count over again.
     r.hw.sample.weightX10 = 0; r.advance(149);
     assert(!r.hw.starts && r.c.phase() == Phase::Taring);
     r.advance(1); assert(r.c.phase() == Phase::DeadTime);
@@ -1359,20 +1387,20 @@ static void testZeroRetry() {
   Rig timeout;
   auto c = dispense(); c.timeoutX10 = 34;
   assert(timeout.c.execute(c) == None); timeout.advance(3200);
-  timeout.hw.sample.weightX10 = 3; timeout.advance(199);
+  timeout.hw.sample.weightX10 = 6; timeout.advance(199);
   assert(timeout.c.phase() == Phase::Taring && !timeout.hw.starts);
   timeout.advance(1); assert(timeout.c.fault() == Timeout && !timeout.hw.starts);
   Rig noisy; assert(noisy.c.execute(dispense()) == None); noisy.advance(3200);
-  noisy.hw.sample.weightX10 = 3; noisy.advance(1799);
+  noisy.hw.sample.weightX10 = 6; noisy.advance(1799);
   assert(noisy.c.phase() == Phase::Taring && !noisy.hw.starts && !noisy.hw.high);
   noisy.advance(1); assert(noisy.c.scaleIssue() == ScaleIssue::TareTimeout && !noisy.hw.starts);
   Rig stop; assert(stop.c.execute(dispense()) == None); stop.advance(3200);
-  stop.hw.sample.weightX10 = 3; stop.advance(50);
+  stop.hw.sample.weightX10 = 6; stop.advance(50);
   assert(stop.c.execute(cmd(Abort)) == Aborted);
   stop.hw.sample.weightX10 = 0; stop.advance(1000);
   assert(!stop.hw.starts && stop.hw.cancels == 1 && stop.c.fault() == Aborted);
   Rig stale; assert(stale.c.execute(dispense()) == None); stale.advance(3200);
-  stale.hw.sample.weightX10 = 3; stale.advance(50);
+  stale.hw.sample.weightX10 = 6; stale.advance(50);
   stale.hw.frozen = true; stale.advance(250);
   assert(stale.c.scaleIssue() == ScaleIssue::Stale && !stale.hw.starts);
   Rig hit; assert(hit.c.execute(dispense()) == None); hit.advance(3200);
@@ -1641,7 +1669,7 @@ int main(int argc, char** argv) {
   testTimedStartDeadline(); testBoundedUsbOutput();
   testUsbDispenseEvents(); testUsbFaultEvents(); testUsbEventTraffic();
   testUsbRepliesAndAbort(); testUsbBusyAndCompletion(); testUsbHelpFaultsAndInvalid();
-  testResetAndOperatorConsole(); testZeroRetry(); testFreshSamples(); testOverLoad();
+  testResetAndOperatorConsole(); testTareNoise(); testZeroRetry(); testFreshSamples(); testOverLoad();
   testTransactions(); testLongUptimeAndFragments(); testJournal();
-  puts("PASS: 37 test groups, including live events, automatic LOW timeout, overload, zero retries, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
+  puts("PASS: 38 test groups, including live events, automatic LOW timeout, overload, zero retries, tare timing, debounce, USB and 60,000 malformed/random Modbus frames");
 }

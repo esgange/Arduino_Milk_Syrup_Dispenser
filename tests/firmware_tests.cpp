@@ -23,7 +23,7 @@ void digitalWrite(int pin, int level) {
 namespace nano {
 EEPROMClass EEPROM;
 bool clockHigh, ready, button, beep;
-int pulses, grams;
+int pulses, grams, noiseX10;
 void digitalWrite(int pin, int value) {
   if (pin == A0) beep = value;
   if (pin == A3) {
@@ -37,7 +37,7 @@ int digitalRead(int pin) {
   if (!ready) return HIGH;
   if (!clockHigh) return LOW;
   assert(pulses >= 1 && pulses <= 24);
-  const uint32_t raw = 1000000 - grams * 420;
+  const uint32_t raw = 1000000 - grams * 420 - noiseX10 * 42;
   return (raw >> (24 - pulses)) & 1;
 }
 #include "../dispenser_slave_scale_feedback/dispenser_slave_scale_feedback.ino"
@@ -80,13 +80,15 @@ void testZeroRetry() {
   for (int i = 0; i < 1000 && controller.phase() != Phase::RelaySettle; ++i) step(1);
   assert(controller.phase() == Phase::RelaySettle && starts == before);
   const auto dose = nano::g_dose;
-  nano::updateWeight(0.3f); step(50, false, false);
+  nano::updateWeight(0.6f); step(50, false, false);
   assert(controller.phase() == Phase::Taring && !controller.fault() && starts == before);
-  assert(controller.weight() == 3 && !pins[A4]);
+  assert(controller.weight() == 6 && !pins[A4]);
   Serial.send("status\n"); step(20);
   assert(Serial.output.find("TARING | speed=HIGH | motor=Sauce4") != std::string::npos);
-  step(700);
-  assert(starts == before + 1 && pins[5] && controller.weight() == 0);
+  // Feed 0.5 g through the simulated HX711, Nano filter and I2C reply.
+  nano::noiseX10 = 5; step(700);
+  assert(starts == before + 1 && pins[5] && controller.weight() == 5);
+  nano::noiseX10 = 0;
   assert(nano::g_dose == dose && Wire.writes[1] == sauceWrites + 1 && Wire.writes[0] == milkWrites);
   nano::grams = 250; step(900);
   assert(!pins[5] && controller.phase() == Phase::Idle && controller.weight() == 1000);
