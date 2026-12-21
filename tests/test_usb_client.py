@@ -212,9 +212,9 @@ class UsbClientTests(unittest.TestCase):
 
     def test_dispense_tare_and_final_recorded_weight(self):
         client, _, _, messages = self.rig([
-            (b"dispense Sauce1 120 50 50 45\n", active("dispense", channel=1, scale=2, phase=1)),
-            (b"status\n", active(channel=1, scale=2, phase=5, weight_x10=1201, elapsed_x10=50)),
-            (b"status\n", reply(channel=1, scale=2, weight_x10=1202, elapsed_x10=55))
+            (b"dispense Sauce1 120 50 50 45\n", active("dispense", channel=1, scale=1, phase=1)),
+            (b"status\n", active(channel=1, scale=1, phase=5, weight_x10=1201, elapsed_x10=50)),
+            (b"status\n", reply(channel=1, scale=1, weight_x10=1202, elapsed_x10=55))
         ])
         client.run(parse_request("dispense Sauce1 120 50 50 45"))
         self.assertIn("taring", messages[0])

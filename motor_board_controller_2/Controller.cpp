@@ -323,7 +323,7 @@ Error Controller::executeCommand(const Command& c, bool modbus) {
   startup_ = false;  // A HIGH run takes over without pulsing the relay LOW.
   operation_ = c.opcode;
   channel_ = c.opcode == Rinse ? 23 : channelFromId(c.motorId);
-  scale_ = c.opcode == Rinse ? 0 : (channel_ <= kSauceCount ? 2 : 1);
+  scale_ = scaleForChannel(channel_);
   weight_ = 0;
   zeros_ = 0;
   started_ = true;

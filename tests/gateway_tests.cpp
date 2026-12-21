@@ -302,7 +302,9 @@ static void canMega() {
     const auto& dose = Serial1.tx.back();
     assert(get16(&dose[11])==13 && get16(&dose[15])==id && get16(&dose[17])==1001 &&
            get16(&dose[19])==901 && get16(&dose[21])==981 && get16(&dose[23])==205);
-    assert(h.hw.scale==(ch<=15 ? 2 : 1));
+    const uint8_t expectedScale = ch >= 4 && ch <= 15 ? 2 : 1;
+    assert(h.hw.scale == expectedScale);
+    send({17,1,23,1,3,0,0,0}); h.expect({17,0,1,23,3,0,1,expectedScale});
     send({14,1,23,1,2,0,0,0}); h.expect({14,0,1,23,0,uint8_t(seq+2),0,uint8_t(seq+1)});
     send({15,1,23,3,0,0,0,0}); h.expect({15,0,1,23,8,6,6,ch});
     send({16,1,23,2,0,0,0,0}); h.expect({16,0,1,23,0,0,0,0});

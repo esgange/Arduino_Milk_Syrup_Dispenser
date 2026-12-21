@@ -164,7 +164,9 @@ void UsbConsole::eventNotice() {
   }
   if (!e.earlier) append("[event] ");
   switch (e.kind) {
-    case EventKind::Taring: append("TARING"); break;
+    case EventKind::Taring:
+      append("TARING | %s scale", scaleForChannel(e.channel) == 1 ? "Milk" : "Sauce");
+      break;
     case EventKind::ZeroRetry: append("Checking zero again"); break;
     case EventKind::TareReady: append("Tare ready"); break;
     case EventKind::Slowdown: append("Motor off | switching to LOW"); break;
@@ -179,7 +181,7 @@ void UsbConsole::eventNotice() {
       append("FAULT %s", errorName(e.error));
       if (e.kind == EventKind::StartupFault) append(" | Manual HIGH blocked");
       if (e.error == ScaleFault || e.error == OverLoad) {
-        append(" | %s scale", e.channel <= kSauceCount ? "Sauce" : "Milk");
+        append(" | %s scale", scaleForChannel(e.channel) == 1 ? "Milk" : "Sauce");
         if (e.error == ScaleFault) append(" %s", scaleIssueName(e.issue));
       }
       break;

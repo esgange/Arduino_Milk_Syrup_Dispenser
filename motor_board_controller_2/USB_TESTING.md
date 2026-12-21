@@ -118,6 +118,10 @@ verification. `no reply`, `bus timeout` and `invalid reply` distinguish a
 missing reply, a stalled transfer and malformed data. `sensor fault` means
 the scale replied with a sensor failure.
 
+Place the cup on the Milk scale for Sauce1–3 and Milk1–7. Use the Sauce
+scale for Sauce4–15. For example, Sauce1 starts with
+`[event] TARING | Milk scale | motor=Sauce1 | elapsed=0.0 s`.
+
 During a dispense, only the selected scale receives a tare request and
 regular polls. `status` uses that feedback and reports `waiting` until the
 scale answers with the correct dose ID, `taring` while it measures zero,
@@ -170,7 +174,7 @@ including events from Modbus operations. For example, a Sauce4 dispense
 that loses scale communication while running might show these lines.
 
 ```text
-[event] TARING | motor=Sauce4 | elapsed=0.0 s
+[event] TARING | Sauce scale | motor=Sauce4 | elapsed=0.0 s
 [event] Tare ready | motor=Sauce4 | weight=0.0 g | elapsed=0.5 s
 [event] Relay settling | speed=HIGH | motor=Sauce4 | weight=0.0 g | elapsed=0.6 s
 [event] RUNNING | speed=HIGH | motor=Sauce4 | weight=0.0 g | elapsed=0.7 s
@@ -359,7 +363,7 @@ for 50 ms before the motor can resume. A target reading or scale hit during
 either wait keeps the motor off. Legacy soft setting 50 requests no early cutoff.
 The 45 s timer includes tare, the rest and relay delays. If still short
 while running LOW at 45 s, this dose may run until 48 s. Once cutoff
-stops the pump it stays off during settling. Sauce uses 0x2B. Verify final delivered weight independently.
+stops the pump it stays off during settling. Verify final delivered weight independently.
 A new sample must arrive after relay settling. If the scale cannot produce
 fresh measurements, the controller latches ScaleFault and keeps the motor off.
 

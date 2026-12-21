@@ -21,8 +21,8 @@ after cutoff. There is no additional cup capacity setting or per-recipe timeout.
 
    | Board | Arduino IDE folder | Channels |
    | --- | --- | --- |
-   | Sauce | `build/arduino/Scale_Sauce_0x2B/` | 1–15 |
-   | Milk | `build/arduino/Scale_Milk_0x2A/` | 16–22 |
+   | Sauce | `build/arduino/Scale_Sauce_0x2B/` | 4–15 (Sauce4–15) |
+   | Milk | `build/arduino/Scale_Milk_0x2A/` | 1–3 (Sauce1–3) and 16–22 (Milk1–7) |
    | Mega 2560 | `motor_board_controller_2/` or [single-file export](../standalone/README.md) | All outputs including rinser 23 |
    | Optional Modbus master | `CAN_Modbus_Gateway/` | Dispenser slave 1 and cleaner slave 2 |
 

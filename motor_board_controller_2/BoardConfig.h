@@ -23,6 +23,12 @@ constexpr uint8_t kStatusPin = 13;
 constexpr uint8_t kSlaveId = 1;
 constexpr uint32_t kBaud = 19200;
 constexpr uint8_t kScaleAddresses[2] = {0x2A, 0x2B};
+// Sauce1..3 dispense over the Milk scale. Motor names, pins and IDs stay unchanged.
+// Scale IDs also appear in USB status and Modbus register 0x0106.
+inline uint8_t scaleForChannel(uint8_t ch) {
+  if (ch == 0 || ch > kSauceCount + kMilkCount) return 0;
+  return ch <= 3 || ch > kSauceCount ? 1 : 2;  // 1 = Milk, 2 = Sauce
+}
 
 // Conservative starting values; verify coast/discharge time on the real load.
 constexpr uint32_t kMotorOffBeforeRelayMs = 100;

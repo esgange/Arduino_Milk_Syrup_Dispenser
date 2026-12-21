@@ -37,6 +37,12 @@ constexpr uint8_t kStatusPin = 13;
 constexpr uint8_t kSlaveId = 1;
 constexpr uint32_t kBaud = 19200;
 constexpr uint8_t kScaleAddresses[2] = {0x2A, 0x2B};
+// Sauce1..3 dispense over the Milk scale. Motor names, pins and IDs stay unchanged.
+// Scale IDs also appear in USB status and Modbus register 0x0106.
+inline uint8_t scaleForChannel(uint8_t ch) {
+  if (ch == 0 || ch > kSauceCount + kMilkCount) return 0;
+  return ch <= 3 || ch > kSauceCount ? 1 : 2;  // 1 = Milk, 2 = Sauce
+}
 
 // Conservative starting values; verify coast/discharge time on the real load.
 constexpr uint32_t kMotorOffBeforeRelayMs = 100;
@@ -747,7 +753,7 @@ Error Controller::executeCommand(const Command& c, bool modbus) {
   startup_ = false;  // A HIGH run takes over without pulsing the relay LOW.
   operation_ = c.opcode;
   channel_ = c.opcode == Rinse ? 23 : channelFromId(c.motorId);
-  scale_ = c.opcode == Rinse ? 0 : (channel_ <= kSauceCount ? 2 : 1);
+  scale_ = scaleForChannel(channel_);
   weight_ = 0;
   zeros_ = 0;
   started_ = true;
@@ -1385,7 +1391,9 @@ void UsbConsole::eventNotice() {
   }
   if (!e.earlier) append("[event] ");
   switch (e.kind) {
-    case EventKind::Taring: append("TARING"); break;
+    case EventKind::Taring:
+      append("TARING | %s scale", scaleForChannel(e.channel) == 1 ? "Milk" : "Sauce");
+      break;
     case EventKind::ZeroRetry: append("Checking zero again"); break;
     case EventKind::TareReady: append("Tare ready"); break;
     case EventKind::Slowdown: append("Motor off | switching to LOW"); break;
@@ -1400,7 +1408,7 @@ void UsbConsole::eventNotice() {
       append("FAULT %s", errorName(e.error));
       if (e.kind == EventKind::StartupFault) append(" | Manual HIGH blocked");
       if (e.error == ScaleFault || e.error == OverLoad) {
-        append(" | %s scale", e.channel <= kSauceCount ? "Sauce" : "Milk");
+        append(" | %s scale", scaleForChannel(e.channel) == 1 ? "Milk" : "Sauce");
         if (e.error == ScaleFault) append(" %s", scaleIssueName(e.issue));
       }
       break;

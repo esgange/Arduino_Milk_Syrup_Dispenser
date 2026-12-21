@@ -10,8 +10,9 @@ The matching scales and a transaction-aware Modbus master are required for
 their respective functions. Regenerate the export from the repository root
 with `python3 tools/export_firmware.py --scales` to prepare both scale folders too.
 
-This 2026-12-14 export (`0x0300`) assigns channels 1–15 to Sauce1–15, channels 16–22 to
-Milk1–7, and channel 23 to the rinser. It embeds the `BoardConfig`, `Controller`, `Protocol`,
+This export (`0x0300`) assigns channels 1–15 to Sauce1–15, channels 16–22 to
+Milk1–7, and channel 23 to the rinser. Sauce1–3 and Milk1–7 dispense on the
+Milk scale. Sauce4–15 dispense on the Sauce scale. It embeds the `BoardConfig`, `Controller`, `Protocol`,
 `ScaleProtocol`, `OperationJournal`, `UsbConsole` and Mega sketch sources. Motor commands are enabled with
 `kHardwareCommissioned = true`. Physical fault shutdowns, timeouts, abort, relay
 delays, the one-actuator restriction, and Modbus fault reporting remain active.

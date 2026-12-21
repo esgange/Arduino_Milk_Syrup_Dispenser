@@ -59,6 +59,7 @@ can run a motor independently of the Mega, even during an abort.
 See [manual operation](motor_board_controller_2/README.md#manual-buttons-and-the-startup-relay).
 
 Channels **1–15** drive Sauce1–15, **16–22** drive Milk1–7, and **23** drives the rinser.
+For a dispense, place the cup on the **Milk scale** for Sauce1–3 or Milk1–7, and on the **Sauce scale** for Sauce4–15.
 See the [Mega pin and Modbus ID table](motor_board_controller_2/hardware-map.csv). D47 stays unused.
 Read the [audit and remaining hardware limitations](motor_board_controller_2/AUDIT.md) before use.
 The source now **enables motor commands at the user's request**, while retaining fault shutdowns, timeouts, and the one-motor interlock. Hardware qualification remains pending.

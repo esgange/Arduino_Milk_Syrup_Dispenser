@@ -23,7 +23,9 @@ It prompts for the Pi password if needed. Passwords are never saved by the panel
    Use one operator at a time and keep physical stop controls accessible.
 3. Choose **Beep** to check the Mega buzzer, or select a test. Put a suitable
    container in position before confirming a motor command.
-4. **Dispense** uses Sauce1–15 or Milk1–7. The Mega tares the relevant scale.
+4. For **Dispense**, place the cup on the Milk scale for Sauce1–3 and Milk1–7
+   or on the Sauce scale for Sauce4–15. This requires the updated Mega
+   firmware. Earlier builds tare the Sauce scale for all Sauce motors.
    **Trigger** runs by time without a weight cutoff. It defaults to LOW.
    **Rinse** uses the dedicated rinser at HIGH. Integers and tenths are accepted.
 5. Watch the activity log for completion. **Abort** immediately requests an

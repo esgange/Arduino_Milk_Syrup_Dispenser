@@ -284,7 +284,32 @@ int main() {
   checkReading(0, " 00", true);
   assert(Wire.reads[1] == sauceReads && Wire.writes[1] == sauceWrites);
   Serial.send("abort\n"); step(50); clear();
+  // Only the Milk Nano is connected. A preloaded cup must be tared on
+  // that same Nano for each sauce, with the original motor still selected.
+  for (int i = 1; i <= 3; ++i) {
+    const unsigned milkWrites = Wire.writes[0];
+    nano::grams = -150; step(200);  // Reversed calibration from the test above.
+    Serial.send("dispense Sauce" + std::to_string(i) + " 100 90 98 20\n");
+    step(100);
+    assert(controller.phase() == Phase::Taring && nano::g_dose && !pins[i+1]);
+    assert(Serial.output.find("[event] TARING | Milk scale | motor=Sauce" +
+                              std::to_string(i) + " |") != std::string::npos);
+    step(1000);
+    assert(pins[i+1] && Wire.writes[0] == milkWrites + 1);
+    nano::grams = -250; step(1000);
+    assert(!pins[i+1] && !controller.busy() && !controller.fault());
+    assert(!nano::g_dose && Wire.writes[0] == milkWrites + 2);
+    assert(Wire.reads[1] == sauceReads && Wire.writes[1] == sauceWrites);
+    clear();
+  }
   Wire.address = 0x2B;
+  // No fallback to Sauce when the Milk scale is missing.
+  const unsigned previousStarts = starts;
+  Serial.send("dispense Sauce3 100 90 98 20\n"); step(100);
+  assert(controller.fault() == ScaleFault && starts == previousStarts && !nano::g_dose);
+  assert(Wire.reads[1] == sauceReads && Wire.writes[1] == sauceWrites);
+  assert(Serial.output.find("[event] FAULT ScaleFault | Milk scale tare request failed | motor=Sauce3") != std::string::npos);
+  clear();
   // RS-485 completion bit stuck low. Release DE, stop and service a waiting USB abort.
   Serial.send("rinse 5\n"); step(180); assert(pins[49]);
   transmitting = true; txStarted = now; UCSR1A = 0; pins[17] = true;

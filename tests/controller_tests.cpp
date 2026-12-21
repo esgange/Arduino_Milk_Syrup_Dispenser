@@ -132,9 +132,16 @@ static void testMapping() {
     Rig r; assert(r.c.execute(c) == None);
     r.advance(150); assert(r.hw.active == ch);
     Rig dose; assert(dose.c.execute(dispense(id)) == None);
-    assert(dose.hw.armedScale == (sauce ? 2 : 1));
-    assert(kScaleAddresses[dose.hw.armedScale - 1] == (sauce ? 0x2B : 0x2A));
+    const bool sauceScale = ch >= 4 && ch <= 15;
+    assert(dose.hw.armedScale == (sauceScale ? 2 : 1));
+    assert(kScaleAddresses[dose.hw.armedScale - 1] == (sauceScale ? 0x2B : 0x2A));
+    uint16_t result[11];
+    dose.c.result(None, 0, result);
+    assert(result[6] == dose.hw.armedScale && result[8] == ch);
     dose.advance(3250); assert(dose.hw.active == ch);
+    dose.hw.sample.weightX10 = 1000;
+    dose.advance(600);
+    assert(!dose.hw.active && !dose.c.busy() && !dose.c.fault() && dose.hw.cancels == 1);
   }
 }
 static void testCommissioningAndValidation() {
@@ -976,7 +983,7 @@ static void testUsbDispenseEvents() {
   Rig r(true, UINT32_MAX - 4000); UsbConsole usb(r.c); usb.begin(); drainUsb(usb);
   feedUsb(usb, "dispense Sauce4 100 90 98 20\n");
   assert(drainUsb(usb).find("dispense accepted") == 0);
-  assert(notices(usb) == "[event] TARING | motor=Sauce4 | elapsed=0.0 s\r\n");
+  assert(notices(usb) == "[event] TARING | Sauce scale | motor=Sauce4 | elapsed=0.0 s\r\n");
   r.advance(3100); assert(notices(usb).find("[event] Tare ready") == 0);
   r.hw.sample.weightX10 = 3; r.advance(150);
   assert(notices(usb) == "[event] Checking zero again | motor=Sauce4 | weight=0.3 g | elapsed=3.1 s\r\n");
@@ -1146,7 +1153,7 @@ static void testUsbBusyAndCompletion() {
   const auto done = drainUsb(usb);
   assert(done.find("cmd=status ack=state") != std::string::npos);
   assert(done.find("status=0 phase=0") != std::string::npos);
-  assert(done.find("channel=1 scale=2") != std::string::npos);
+  assert(done.find("channel=1 scale=1") != std::string::npos);
   assert(done.find("elapsed_x10=2") != std::string::npos);
   feedUsb(usb, "@rinse 0.3\n");
   assert(drainUsb(usb).find("channel=23 scale=0") != std::string::npos);

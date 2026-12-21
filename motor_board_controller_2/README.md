@@ -157,7 +157,8 @@ one second will still time out.
 - At startup of an operation the controller holds the motor OFF for 100 ms, selects the supply and waits 50 ms for the relay before starting the motor. The HIGH to LOW transition during dispensing uses a longer rest as described below. These bench timings still need physical verification.
 - `kHighRailRelayLevel = true` retains the old assumption that D23 HIGH selects raw 24 V. Confirm contact polarity on the physical relay before enabling outputs; change this setting if needed. LOW is the existing LM2596 rail, intended approximately 7.5–12 V, with no hardware adjustment made here.
 - Trigger defaults to LOW. `speed` selects HIGH. Rinse selects HIGH. A trigger or rinse that has not started within 1 s of acceptance latches Timeout (5), even during serial traffic. The requested 0.1–600.0 s duration counts actual output-on time after relay settling.
-- Each dispense tares only the selected scale (Sauce `0x2B` or Milk `0x2A`). The Nano averages 20 conversions with the cup and any previous ingredients in place. The Mega waits for three consecutive fresh readings within 0.2 g of zero and below the cutoff, then begins relay sequencing.
+- Place the cup on the **Milk scale** (`0x2A`) for Sauce1–3 and Milk1–7. Use the **Sauce scale** (`0x2B`) for Sauce4–15. The Mega selects the scale by motor channel for every USB and Modbus dispense, including requests from the CAN gateway.
+- Each dispense tares and reads only the selected scale. The Nano averages 20 conversions with the cup and any previous ingredients in place. The Mega waits for three consecutive fresh readings within 0.2 g of zero and below the cutoff, then begins relay sequencing.
 - If a reading rises above 0.2 g before the first motor start, the Mega keeps the motor off, returns to `TARING` and checks three fresh readings again. It keeps the same tare and dose ID, so a retry cannot zero out extra weight. After the readings settle, the full motor-off and relay delays apply again. Retries share the original 5 s tare deadline and dispense timeout. Reaching the cutoff before startup still stops the command with a separate fault.
 - Initial start and LOW restart each require a fresh sample after relay settling. Once the motor has started, the controller never repeats the zero check for that dose.
 - Dispense starts HIGH unless the slowdown threshold rounds to zero, including `slowPct=0`, which starts LOW. Targets must be positive and at most 999.0 g.
@@ -233,7 +234,7 @@ command or a reset alone cannot confirm delivery. Weight is the most recent
 sample from the dose. When idle or faulted, USB `status` checks each scale over I²C
 without requesting a tare. For example, `IDLE | speed=LOW | Sauce scale=online | Milk scale=no reply`
 means the Sauce board answered with a valid frame. The Milk board did
-not answer. An absent Milk scale does not prevent a Sauce dose. During a
+not answer. With Milk offline, only Sauce4–15 can dispense by weight. During a
 dose, `status` uses only the selected scale’s existing feedback. The Modbus
 status registers and polling behavior are unchanged.
 
