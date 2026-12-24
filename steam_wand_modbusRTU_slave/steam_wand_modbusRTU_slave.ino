@@ -40,6 +40,8 @@ const uint8_t TC_SCK = 13;
 
 
 const unsigned long MAX_TIMEOUT_MS   = 10UL * 60UL * 1000UL;
+const uint16_t MAX_FROTH_SECONDS = 90;
+const uint16_t MAX_FROTH_X10 = MAX_FROTH_SECONDS * 10U;
 
 
 enum Mode : uint8_t { MODE_OFF, MODE_STANDBY, MODE_INIT, MODE_FROTH, MODE_CLEAN };
@@ -252,10 +254,13 @@ inline void M2_Rev (){ ensureMotorsEnabled(); mRev (M2_IN1, M2_IN2); }
 inline void solenoidOn()  { digitalWrite(SOLENOID_PIN, HIGH); }
 inline void solenoidOff() { digitalWrite(SOLENOID_PIN, LOW);  }
 
-static inline void standbyDrive(){
-  ensureMotorsEnabled();
+// Drive both actuators towards their standby limits. The controller
+// commands travel but has no position feedback from the limit switches.
+static inline void enterStandby(){
+  solenoidOff();
   M2_Fwd();
   M1_Rev();
+  currentMode = MODE_STANDBY;
 }
 
 static inline unsigned long sec10_to_ms(uint16_t s_x10){
@@ -336,9 +341,7 @@ void abortNow(){
   cleanPhase = 0;
 
   
-  solenoidOff();
-  standbyDrive();
-  currentMode = MODE_STANDBY;
+  enterStandby();
 
   
   systemStatus = SYS_ABORTED_FAULT;
@@ -372,7 +375,7 @@ void offNow(){
 }
 
 
-static uint16_t faultToApiError(uint16_t st){
+static ApiError faultToApiError(uint16_t st){
   switch (st){
     case SYS_TIMEOUT_FAULT: return AE_TIMEOUT;
     case SYS_ABORTED_FAULT: return AE_ABORTED;
@@ -415,7 +418,8 @@ static void startInitSeconds(uint16_t seconds_x10){
 
 static void startFroth(uint16_t targetCx10, uint16_t timeoutSx10){
   targetC_x10 = targetCx10;
-  timeout_s_x10 = timeoutSx10;
+  // Apply the limit locally for both Modbus and USB, even if the link goes silent.
+  timeout_s_x10 = timeoutSx10 > MAX_FROTH_X10 ? MAX_FROTH_X10 : timeoutSx10;
 
   solenoidOff(); M2_Rev();
 
@@ -449,9 +453,7 @@ static void startClean(uint16_t tValve_x10, uint16_t tSteam_x10, uint16_t tStand
 
 
 static void finishOpSuccess(const __FlashStringHelper* tag){
-  solenoidOff();
-  standbyDrive();                  
-  currentMode = MODE_STANDBY;
+  enterStandby();
 
   systemStatus = SYS_IDLE;
   opBusy = false; activeOp = OP_NONE; cleanPhase = 0;
@@ -464,9 +466,13 @@ static void finishOpSuccess(const __FlashStringHelper* tag){
 
 
 static void finishOpFault(SystemStatus st, const __FlashStringHelper* tag){
-  if (st != SYS_ABORTED_FAULT) {
-    allOutputsSafe();              
-  } 
+  // A local froth timeout must return the valves even with no master.
+  // Leave the fault latched independently of the motor commands.
+  if (st == SYS_TIMEOUT_FAULT || st == SYS_ABORTED_FAULT) {
+    enterStandby();
+  } else {
+    allOutputsSafe();
+  }
 
   systemStatus = st;
   opBusy = false; activeOp = OP_NONE; cleanPhase = 0;
@@ -502,9 +508,7 @@ static void pumpCore(){
       if (tempOk){
         long curCx10 = lroundf(tempC * 10.0f);
         if ((long)curCx10 >= (long)targetC_x10){
-          solenoidOff();
-          standbyDrive();          
-          currentMode = MODE_STANDBY;
+          enterStandby();
           systemStatus = SYS_IDLE;
           opBusy = false; activeOp = OP_NONE; cleanPhase = 0;
           uint16_t elap_x10 = (uint16_t)(((now - opStartMs)+50)/100);
@@ -594,7 +598,7 @@ static void executeOpcode(uint16_t opcode, uint16_t seq){
       if (opBusy || systemStatus == SYS_ACTIVE){
         buildResult(RC_OK, seq, AE_NONE); 
       } else {
-        uint16_t err = faultToApiError(systemStatus);
+        const ApiError err = faultToApiError(systemStatus);
         buildResult(RC_FAIL, seq, err ? err : AE_INVALID_CMD);
       }
     } break;
@@ -610,7 +614,7 @@ static void executeOpcode(uint16_t opcode, uint16_t seq){
       if (opBusy || systemStatus == SYS_ACTIVE){
         buildResult(RC_OK, seq, AE_NONE);
       } else {
-        uint16_t err = faultToApiError(systemStatus);
+        const ApiError err = faultToApiError(systemStatus);
         buildResult(RC_FAIL, seq, err ? err : AE_INVALID_CMD);
       }
     } break;
@@ -627,7 +631,7 @@ static void executeOpcode(uint16_t opcode, uint16_t seq){
       if (opBusy || systemStatus == SYS_ACTIVE){
         buildResult(RC_OK, seq, AE_NONE);
       } else {
-        uint16_t err = faultToApiError(systemStatus);
+        const ApiError err = faultToApiError(systemStatus);
         buildResult(RC_FAIL, seq, err ? err : AE_INVALID_CMD);
       }
     } break;
@@ -722,7 +726,9 @@ void printHelp(){
   Serial.println(F("  abort"));
   Serial.println(F("  off"));
   Serial.println(F("  init  <seconds>"));
-  Serial.println(F("  froth <targetC> <timeout_s>"));
+  Serial.print(F("  froth <targetC> <timeout_s> (max "));
+  Serial.print(MAX_FROTH_SECONDS);
+  Serial.println(F(" s)"));
   Serial.println(F("  clean <tValve> <tSteam> <tStandby>"));
 }
 
@@ -775,6 +781,9 @@ void handleCli(){
     int sp = lower.indexOf(' ', 6); if (sp<0){ Serial.println(F("Use: froth <targetC> <timeout_s>")); return; }
     float targetC = lower.substring(6, sp).toFloat();
     float tout    = lower.substring(sp+1).toFloat();
+    if (!isfinite(tout) || tout <= 0) { Serial.println(F("Invalid froth timeout")); return; }
+    // Bound the input before converting it to a 16-bit register.
+    if (tout > MAX_FROTH_SECONDS) tout = MAX_FROTH_SECONDS;
     regWrite(0x0000, OP_FROTH); regWrite(0x0001, 0);
     regWrite(0x0002, (uint16_t)lroundf(targetC*10.0f));
     regWrite(0x0003, (uint16_t)lroundf(tout*10.0f));
@@ -812,7 +821,7 @@ void setup(){
   MODBUS_PORT.begin(MODBUS_BAUD, MODBUS_CONFIG);
   memset(regSpace, 0, sizeof(regSpace));
 
-  Serial.println(F("=== Steam Wand Modbus RTU (v2.5 | thermocouple validity) ==="));
+  Serial.println(F("=== Steam Wand Modbus RTU (v2.6 | standby on froth timeout) ==="));
   Serial.println(F("Opcodes: STATUS(1) CLEAR(2) ABORT(3) OFF(4) INIT(10) FROTH(11) CLEAN(12)"));
   Serial.println(F("Type 'help' for CLI."));
 }

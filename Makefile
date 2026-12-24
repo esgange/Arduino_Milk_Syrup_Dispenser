@@ -6,7 +6,7 @@ ARDUINO_CLI ?= .tools/bin/arduino-cli
 ARDUINO_CONFIG ?= .tools/arduino-cli.yaml
 
 .PHONY: test stress compile
-test: build/controller_tests build/firmware_tests
+test: build/controller_tests build/firmware_tests test-wand
 	python3 tools/export_firmware.py --check
 	cmp motor_board_controller_2/ScaleProtocol.h dispenser_slave_scale_feedback/ScaleProtocol.h
 	./build/controller_tests
@@ -23,6 +23,14 @@ build/controller_tests: tests/controller_tests.cpp $(CORE) $(wildcard motor_boar
 build/firmware_tests: tests/firmware_tests.cpp $(CORE) $(wildcard motor_board_controller_2/*.h motor_board_controller_2/*.ino dispenser_slave_scale_feedback/*.ino dispenser_slave_scale_feedback/*.h tests/arduino/*.h tests/arduino/avr/*.h)
 	mkdir -p build
 	$(CXX) $(CPPFLAGS) -Itests/arduino $(CXXFLAGS) $(CORE) $< -o $@
+
+.PHONY: test-wand
+test-wand: build/wand_tests
+	./build/wand_tests
+
+build/wand_tests: tests/wand_tests.cpp tests/arduino/Arduino.h $(wildcard steam_wand_modbusRTU_slave/*.ino steam_wand_modbusRTU_slave/*.h)
+	mkdir -p build
+	$(CXX) -Itests/arduino $(CXXFLAGS) -no-pie $< -o $@
 
 compile:
 	$(ARDUINO_CLI) --config-file $(ARDUINO_CONFIG) compile --fqbn arduino:avr:mega:cpu=atmega2560 --warnings all --output-dir build/mega motor_board_controller_2

@@ -18,7 +18,9 @@ board the master sends on **D0** to MAX485 DI and receives on **D1** from RO.
 D4 controls direction. D2 is the MCP2515 interrupt. For standard UART wiring
 set `RS485_TX_ON_D0=0` in the [gateway config](CAN_Modbus_Gateway/config.h).
 Try `stats`, `status` and `c.status` at 115200 baud.
-For a checked temperature, use this gateway and the [v2.5 steam wand](steam_wand_modbusRTU_slave/README.md).
+The [v2.6 steam wand](steam_wand_modbusRTU_slave/README.md) limits frothing to
+90 seconds, honors shorter requests and commands standby on timeout while
+retaining fault 5. These checks run locally even if the bus goes silent.
 CAN wand status page 2 distinguishes a real zero from an invalid or open thermocouple.
 The old USB-only master uses D2 for direction and belongs on the old board only.
 The new Mega firmware adds the remote buzzer test, scale details and fractional

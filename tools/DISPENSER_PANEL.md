@@ -54,7 +54,7 @@ request. Only one panel operation can run at a time.
 | Control | What happens |
 | --- | --- |
 | **Initialize** | Drive the mechanism for 0.1–600 s, then return to powered standby. |
-| **Froth** | Enter a target in °C and a timeout of 0.1–600 s. Requires a verified temperature. A real zero displays as 0.0 °C. Invalid, open and unverified readings block the start. |
+| **Froth** | Enter a target in °C and a timeout in seconds. The panel accepts 0.1–600 s. Wand v2.6 caps it at 90 s and commands standby on timeout. Requires a verified temperature. A real zero displays as 0.0 °C. Invalid, open and unverified readings block the start. |
 | **Clean** | Set valve, steam and standby times in order. Each accepts 0–600 s and at least one must be positive. The firmware briefly switches the solenoid on even if steam time is zero. |
 | **Abort** | During an active cycle, close the solenoid, drive the motors to standby and latch Aborted. |
 | **WAND OFF** | Request disabled motor and solenoid outputs immediately. Check for the Wand off reply. This command is available in manual mode even after a missed status reply. |

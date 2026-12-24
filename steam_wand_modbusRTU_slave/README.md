@@ -1,6 +1,6 @@
 # Steam Wand Cleaner (Modbus RTU Slave ID 2)
 
-Nano Every v2.5 firmware for steam-wand cleaning cycles with thermocouple feedback. Non-blocking INIT/FROTH/CLEAN so ABORT can preempt at any time.
+Nano Every v2.6 firmware for steam-wand cleaning cycles with thermocouple feedback. Non-blocking INIT/FROTH/CLEAN so ABORT can preempt at any time.
 
 ## Bus and Protocol
 - RS-485 on Serial1, 19200 8N1
@@ -52,16 +52,34 @@ FROTH. With no valid measurement, an active froth cycle can run until timeout.
 - RS-485: `RE=A1`, `DE=A2`
 
 ## Behavior
-- Modes: OFF, STANDBY, INIT, FROTH, CLEAN.
-- INIT: drive for requested duration.
-- FROTH: heat to target A°C or timeout; caches temp to `tempC_x10`.
-- CLEAN: valve → steam → standby, all non-blocking.
-- ABORT: preempts, sets `ABORTED_FAULT`, drives motors to standby posture.
-- OFF: true Hi-Z and `systemStatus=OFF`.
+
+The Nano starts its timer when it accepts FROTH over USB or Modbus.
+It honors shorter requests in 0.1 s steps and caps longer ones at 90 s.
+For example, a 20.5 s request stays at 20.5 s and a 180 s request runs for
+at most 90 s. A zero timeout is invalid. Bus silence does not restart the timer
+or trigger an immediate abort. The Nano continues checking time and temperature
+while powered and running. INIT and the three CLEAN phases keep their existing timing.
+
+| Event | Actuator command | System status |
+| --- | --- | --- |
+| INIT or CLEAN finishes, or FROTH reaches its target | Powered standby | IDLE (0) |
+| FROTH times out, including with an open probe | Powered standby | TIMEOUT_FAULT (5) |
+| ABORT | Powered standby | ABORTED_FAULT (6) |
+| Technician OFF | Solenoid off, motor outputs high impedance | OFF (7) |
+| CLEAR after inspection | Solenoid off, motor drive disabled | IDLE (0) |
+
+Powered standby turns the solenoid off, drives Motor 2 forward and Motor 1
+in reverse. The actuator end switches stop travel locally. The Nano has no
+valve position feedback. Verify that steam has stopped before clearing a fault.
+
+TIMEOUT rejects new cycles and stays latched on status reads. Read the system
+state even when STATUS returns command error zero. An explicit ABORT or OFF
+replaces the previous state. OFF cancels the running timer so its old deadline
+cannot take control away from the technician.
 
 ## Local Serial CLI (115200)
 - `help`
 - `status`, `clear`, `abort`, `off`
 - `init <seconds>`
-- `froth <targetC> <timeout_s>`
+- `froth <targetC> <timeout_s>` reports the effective timeout in seconds at FROTH_BEGIN.
 - `clean <tValve> <tSteam> <tStandby>`

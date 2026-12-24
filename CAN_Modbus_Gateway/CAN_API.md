@@ -99,7 +99,9 @@ selects Sauce3. It cannot start a rinse.
 | Rinser | 23 | No motor byte |
 
 Target is 0.1–999.0 g. Slowdown and soft parameters are 0–100%.
-Dose timeout is 1–600 s. Trigger, rinse, init and froth timeout are 0.1–600 s.
+Dose timeout is 1–600 s. Trigger, rinse and init are 0.1–600 s.
+The gateway accepts froth timeouts of 0.1–600 s. The v2.6 wand honors shorter
+requests and caps frothing at 90 s locally, including during bus silence.
 Each clean interval can be 0–600 s and at least one must be positive.
 The wand uses a positive target in tenths of a degree Celsius.
 
