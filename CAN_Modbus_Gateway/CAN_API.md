@@ -100,10 +100,16 @@ selects Sauce3. It cannot start a rinse.
 
 Target is 0.1–999.0 g. Slowdown and soft parameters are 0–100%.
 Dose timeout is 1–600 s. Trigger, rinse and init are 0.1–600 s.
-The gateway accepts froth timeouts of 0.1–600 s. The v2.6 wand honors shorter
-requests and caps frothing at 90 s locally, including during bus silence.
+The gateway accepts froth timeouts of 0.1–600 s. Wand v2.6 and later honor shorter
+requests and cap frothing at 90 s locally, including during bus silence.
 Each clean interval can be 0–600 s and at least one must be positive.
 The wand uses a positive target in tenths of a degree Celsius.
+
+Wand v2.7 starts in OFF (state 7) and accepts new operations from OFF or IDLE.
+After 90 seconds of standby inactivity it releases its motor control signals;
+status polling does not restart this timer. Active cycles are not interrupted.
+Successful standby becomes OFF, while timeout/abort states 5/6 remain latched
+after automatic OFF. The CAN/Modbus register layout is unchanged.
 
 High is 0 for LOW or 1 for HIGH. Rinse always uses HIGH. For a whole-second timeout the master uses RTU opcode 10
 decimal, otherwise 13 decimal. The wand uses its own command definitions.

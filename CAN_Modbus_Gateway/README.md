@@ -116,7 +116,10 @@ a length/address exception. An old Mega rejects beep and fractional timeout.
 Those Mega extensions require no scale or wand changes.
 
 Use wand v2.5 or later and this gateway for temperature validity. Wand v2.6
-also limits frothing to 90 seconds and commands standby on timeout. USB `c.status`
+also limits frothing to 90 seconds and commands standby on timeout. Wand v2.7
+adds OFF at startup and after 90 seconds of standby inactivity, without clearing
+timeout/abort faults. Status polls do not extend the idle timer, and this gateway
+needs no firmware update for that behavior. USB `c.status`
 reports a temperature in °C, `invalid/open` or `unknown`. The same check
 is available on CAN wand page 2. Page 1 alone cannot verify a temperature.
 USB is a human console. The Mega's separate `@...` machine framing and

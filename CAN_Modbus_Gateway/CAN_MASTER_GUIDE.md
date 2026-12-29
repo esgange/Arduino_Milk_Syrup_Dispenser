@@ -109,11 +109,17 @@ For a multi-frame request, keep the same transaction byte and unit. Send fragmen
 
 ### Follow one froth cycle
 
-1. Read page 0. Require error 0 and state 0 (idle). Read page 2 and require valid temperature. Resolve any fault before issuing a start.
+1. Read page 0. Require error 0 and state 0 (idle) or 7 (off). The wand accepts a new cycle from either state. Read page 2 and require valid temperature. Resolve any fault before issuing a start.
 2. Send `c.froth` once. For the example above, reply `25 00 02 17 00 01 00 00` means the wand accepted the command and is active.
 3. Poll page 0 about every 250 ms while active. Read page 2 for temperature. Page 1 elapsed time updates at operation transitions.
-4. Wand v2.6 limits FROTH to the requested timeout or 90 seconds, whichever is shorter. A timeout commands standby locally and latches state 5. The controller has no valve position feedback.
-5. Finish only after observing a return to idle without error. State 5 is timeout, 6 aborted and 7 off. Check state even if the command error reads zero.
+4. Wand v2.6 and later limit FROTH to the requested timeout or 90 seconds, whichever is shorter. A timeout commands standby locally and latches state 5. The controller has no valve position feedback.
+5. Finish only after observing a return to idle without error. State 5 is timeout, 6 aborted and 7 off. Check state even if the command error reads zero. OFF alone does not prove a previous cycle completed.
+
+Wand v2.7 starts OFF and automatically releases its motor control signals after
+90 seconds of standby inactivity. Status polls do not extend that timer.
+Active operations retain their existing durations. After automatic OFF,
+timeout/abort states remain 5/6; a successful cycle becomes state 7. No gateway
+firmware or CAN frame changes are needed for this behavior.
 
 > **Abort and off differ.** Abort closes the solenoid and drives the motors to standby. Use `c.off` for disabled outputs and confirm state 7. Use `c.clear` deliberately to return to idle. The wand has no persistent start ID. After a lost reply, inspect the operation before proceeding.
 

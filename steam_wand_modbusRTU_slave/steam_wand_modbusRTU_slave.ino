@@ -42,6 +42,8 @@ const uint8_t TC_SCK = 13;
 const unsigned long MAX_TIMEOUT_MS   = 10UL * 60UL * 1000UL;
 const uint16_t MAX_FROTH_SECONDS = 90;
 const uint16_t MAX_FROTH_X10 = MAX_FROTH_SECONDS * 10U;
+const uint32_t STANDBY_IDLE_OFF_MS = 90000UL;
+static uint32_t standbyStartedMs = 0;
 
 
 enum Mode : uint8_t { MODE_OFF, MODE_STANDBY, MODE_INIT, MODE_FROTH, MODE_CLEAN };
@@ -96,7 +98,7 @@ enum SystemStatus : uint16_t {
   SYS_ABORTED_FAULT=6,
   SYS_OFF=7            
 };
-volatile SystemStatus systemStatus = SYS_IDLE;
+volatile SystemStatus systemStatus = SYS_OFF;
 
 
 static const __FlashStringHelper* systemStatusStr(){
@@ -261,6 +263,9 @@ static inline void enterStandby(){
   M2_Fwd();
   M1_Rev();
   currentMode = MODE_STANDBY;
+  // Let the actuators reach their end switches before releasing control.
+  // Polling status is not activity and must not extend this idle period.
+  standbyStartedMs = (uint32_t)millis();
 }
 
 static inline unsigned long sec10_to_ms(uint16_t s_x10){
@@ -386,6 +391,17 @@ static ApiError faultToApiError(uint16_t st){
   }
 }
 
+static void serviceIdleOff(){
+  if (activeOp != OP_NONE || opBusy || currentMode != MODE_STANDBY) return;
+  if ((uint32_t)((uint32_t)millis() - standbyStartedMs) < STANDBY_IDLE_OFF_MS) return;
+
+  allOutputsSafe();
+  // Automatic OFF must not erase a timeout/abort or its elapsed time.
+  if (faultToApiError(systemStatus) == AE_NONE) systemStatus = SYS_OFF;
+  Serial.print(F("[event] AUTO_OFF idle_s=90"));
+  printCommonNoTime();
+}
+
 static void buildResult(uint16_t rc, uint16_t seq, uint16_t err){
   
   const auto temperature = wand::reading(tempOk, tempC);
@@ -487,7 +503,10 @@ static void pumpCore(){
   
   float c; (void)tc_tryReadC_nonblocking(c);
 
-  if (activeOp == OP_NONE) return;
+  if (activeOp == OP_NONE){
+    serviceIdleOff();
+    return;
+  }
 
   
   if (abortRequested){
@@ -730,6 +749,7 @@ void printHelp(){
   Serial.print(MAX_FROTH_SECONDS);
   Serial.println(F(" s)"));
   Serial.println(F("  clean <tValve> <tSteam> <tStandby>"));
+  Serial.println(F("Starts OFF; standby turns OFF after 90 s idle. Status polls do not extend it."));
 }
 
 void execCliOpcode(uint16_t opcode){
@@ -821,7 +841,7 @@ void setup(){
   MODBUS_PORT.begin(MODBUS_BAUD, MODBUS_CONFIG);
   memset(regSpace, 0, sizeof(regSpace));
 
-  Serial.println(F("=== Steam Wand Modbus RTU (v2.6 | standby on froth timeout) ==="));
+  Serial.println(F("=== Steam Wand Modbus RTU (v2.7 | OFF at boot and after 90 s idle) ==="));
   Serial.println(F("Opcodes: STATUS(1) CLEAR(2) ABORT(3) OFF(4) INIT(10) FROTH(11) CLEAN(12)"));
   Serial.println(F("Type 'help' for CLI."));
 }
